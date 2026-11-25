@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Render production topology from separately supplied private component settings."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+
+here = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser()
+parser.add_argument("--output", required=True, type=Path)
+parser.add_argument("--private-settings", required=True, type=Path)
+parser.add_argument("--source-dir", required=True, type=Path)
+parser.add_argument("--local-images", action="store_true", help="locally validate with digest-pinned upstream and local provider images")
+args = parser.parse_args()
+os.umask(0o077)
+
+def setting(name):
+    value = os.environ.get(name)
+    if not value:
+        parser.error(name + " is required")
+    return value
+
+def domain(value):
+    if len(value) > 253 or len(value.split(".")) < 2 or not all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in value.split(".")
+    ):
+        parser.error("invalid DNS name")
+    return value
+
+site = domain(setting("SERVER_NAME"))
+namespace = domain(setting("DISCOVERY_NAMESPACE"))
+members = [domain(v.strip()) for v in setting("FEDERATION_MEMBERS").split(",") if v.strip()]
+if not members:
+    parser.error("FEDERATION_MEMBERS must contain a consortium member")
+retention = os.environ.get("RETENTION_WINDOW","7d")
+if not re.fullmatch(r"[1-9][0-9]*(?:ms|s|m|h|d|w|y)",retention):
+    parser.error("invalid RETENTION_WINDOW")
+private = args.private_settings.resolve()
+output = args.output.resolve()
+source = args.source_dir.resolve()
+if not (source / "manifest.json").is_file():
+    parser.error("source manifest missing (run deploy/package-source)")
+pins = json.loads((here / "images.json").read_text())
+env = {}
+if not args.local_images:
+    mirror = setting("IMAGE_MIRROR").rstrip("/")
+    if not re.fullmatch(r"[a-z0-9.-]+(?::[0-9]+)?(?:/[a-z0-9._-]+)*", mirror):
+        parser.error("invalid IMAGE_MIRROR")
+for name, pin in pins.items():
+    repo = pin["upstream"] if args.local_images else mirror + "/" + name
+    env[name.upper()+"_IMAGE"] = f"{repo}:{pin['version']}@{pin['digest']}"
+provider = setting("DID_LOGIN_IMAGE")
+if not re.fullmatch(r"[a-z0-9./:_-]+@sha256:[0-9a-f]{64}",provider):
+    parser.error("DID_LOGIN_IMAGE needs an immutable digest")
+if not args.local_images and not re.fullmatch(re.escape(mirror) + r"/did-login:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}",provider):
+    parser.error("DID_LOGIN_IMAGE must include the mirror, version and digest")
+env.update(DID_LOGIN_IMAGE=provider, SERVER_NAME=site, PRIVATE_SETTINGS=str(private),
+           OUTPUT=str(output), SOURCE_DIR=str(source), SERVICE_UID=str(os.getuid()), SERVICE_GID=str(os.getgid()))
+for path in [output, output / "synapse", output / "proxy"]:
+    path.mkdir(mode=0o700,parents=True,exist_ok=True)
+def read(name):
+    return json.loads((private/name).read_text())
+synapse = read("synapse/synapse.json")
+mas = read("mas/mas.json")
+integration = read("provider/integration.json")
+if (synapse["server_name"] != site or mas["matrix"]["homeserver"] != site or integration["server_name"] != site
+    or integration["profile"] != "personal_sessions" or integration["discovery_namespace"] != namespace):
+    parser.error("private settings do not match the selected server, discovery namespace and profile")
+if mas.get("upstream_oauth2",{}).get("providers") or mas.get("passwords",{}).get("enabled") is not False:
+    parser.error("MAS settings differ from the selected personal-session profile")
+synapse["federation_domain_whitelist"] = members
+synapse["retention"] = {"enabled": True,"default_policy":{"max_lifetime":retention}}
+if os.environ.get("PURGE_INTERVAL"):
+    interval = os.environ["PURGE_INTERVAL"]
+    if not re.fullmatch(r"[1-9][0-9]*(?:s|m|h|d)",interval):
+        parser.error("invalid PURGE_INTERVAL")
+    synapse["retention"]["purge_jobs"] = [{"interval":interval}]
+synapse["public_baseurl"] = f"https://matrix.{site}/"
+(output/"synapse/synapse.json").write_text(json.dumps(synapse))
+proxy = output/"proxy"
+(proxy/"server.json").write_text(json.dumps({"m.server":f"matrix.{site}:443"}))
+(proxy/"client.json").write_text(json.dumps({"m.homeserver":{"base_url":f"https://matrix.{site}"},namespace+".did_login":{"base_url":f"https://op.{site}","mode":"personal_sessions"}}))
+tls = "listen 443 ssl; ssl_certificate /run/tls/cert.pem; ssl_certificate_key /run/tls/key.pem;"
+def route(location,content):
+    return f"location {location} {{ {content} }}"
+def upstream(addr):
+    return f"proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_pass http://{addr};"
+wk = [route("= /.well-known/matrix/"+name,"default_type application/json; add_header Access-Control-Allow-Origin *; alias /config/"+name+".json;") for name in ["server","client"]]
+def server(hosts,routes):
+    return "server { "+tls+" server_name "+hosts+"; "+" ".join(routes)+" }"
+hosts = [
+    server(site+" matrix."+site, wk + [route("/_matrix/",upstream("synapse:8008")),route("/source/","alias /source/;"),route("/","return 404;")]),
+    server("mas."+site,[route("^~ /api/admin","return 404;"),route("/",upstream("mas:8080"))]),
+    server("op."+site,[route("/",upstream("op:8090"))]),
+]
+(proxy/"nginx.conf").write_text("events {} http { access_log off; "+" ".join(hosts)+" }")
+if any(re.search("[\\n\\r'$]",v) for v in env.values()):
+    parser.error("unsupported character in Compose settings")
+(output/"compose.env").write_text("".join(k+"='"+v+"'\n" for k,v in env.items()))
+print("Rendered the personal-session bundle for "+site)

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Install the two pinned validation tools in the ephemeral Linux x86_64 CI workspace.
+set -eu
+test "$(uname -sm)" = "Linux x86_64"
+actual=$(git -C ../did-root-auth rev-parse HEAD)
+test "${DID_ROOT_AUTH_REV:-}" = "$actual" || { echo 'Set DID_ROOT_AUTH_REV to the exact compatible commit' >&2; exit 1; }
+dest="$PWD/.local/ci-bin"
+mkdir -p "$dest"
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+cd "$tmpdir"
+fetch() {
+    curl --fail --silent --show-error --location "$1" -o archive.tar.gz
+    echo "$2  archive.tar.gz" | sha256sum --check --status
+    tar -xzf archive.tar.gz -C "$dest" "$3"
+}
+fetch https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757 actionlint
+fetch https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb gitleaks
+echo "$dest" >> "$GITHUB_PATH"

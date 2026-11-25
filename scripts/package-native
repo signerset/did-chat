@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Build local Swift and Kotlin inputs and verify the available platform consumers."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tempfile
+
+root=Path(__file__).resolve().parents[1]
+os.chdir(root)
+parser=argparse.ArgumentParser()
+parser.add_argument("platform",choices=["generate","apple","kotlin"])
+args=parser.parse_args()
+if platform.system()=="Darwin":
+    # BLAKE3 tracks the generic CFLAGS for rebuilds; its cc invocation also uses
+    # the target-specific minimum below. This covers a previously built tree.
+    os.environ.setdefault("CFLAGS", "-fno-lto")
+    os.environ["IPHONEOS_DEPLOYMENT_TARGET"]="16.0"
+    os.environ["MACOSX_DEPLOYMENT_TARGET"]="13.0"
+    os.environ["CFLAGS_aarch64_apple_darwin"]="-mmacosx-version-min=13.0"
+    os.environ["CFLAGS_x86_64_apple_darwin"]="-mmacosx-version-min=13.0"
+    os.environ["CFLAGS_aarch64_apple_ios"]="-miphoneos-version-min=16.0"
+    os.environ["CFLAGS_aarch64_apple_ios_sim"]="-mios-simulator-version-min=16.0"
+native=root/".local/native"
+generated=native/"generated"
+generated.mkdir(mode=0o700,parents=True,exist_ok=True)
+def run(cmd,**kwargs):return subprocess.run(cmd,check=True,**kwargs)
+def digest(file):
+    h=hashlib.sha256()
+    with file.open("rb") as stream:
+        for block in iter(lambda:stream.read(1048576),b""):h.update(block)
+    return h.hexdigest()
+suffix="dylib" if platform.system()=="Darwin" else "so"
+run(["cargo","build","--locked","-p","did-chat-ffi","--features","generator"])
+run(["target/debug/did-chat-bindgen","generate","--no-format","--metadata-no-deps","--language","swift","--language","kotlin",
+     "--out-dir",generated,"target/debug/libdid_chat_ffi."+suffix])
+if args.platform=="generate":raise SystemExit(0)
+if args.platform=="apple":
+    if platform.system()!="Darwin":raise SystemExit("Apple SDK and Xcode required")
+    host=run(["rustc","-vV"],capture_output=True,text=True).stdout.split("host: ")[1].splitlines()[0]
+    targets=list(dict.fromkeys([host,"aarch64-apple-ios","aarch64-apple-ios-sim"]))
+    cmd=["cargo","build","--release","--locked","-p","did-chat-ffi","--lib"]
+    for target in targets:cmd.extend(["--target",target])
+    run(cmd)
+    headers=native/"headers"
+    headers.mkdir(exist_ok=True)
+    shutil.copyfile(generated/"DidChatFFI.h",headers/"DidChatFFI.h")
+    shutil.copyfile(generated/"DidChatFFI.modulemap",headers/"module.modulemap")
+    swift=native/"swift"
+    swift.mkdir(exist_ok=True)
+    shutil.copyfile(generated/"DidChat.swift",swift/"DidChat.swift")
+    destination=native/"DidChatFFI.xcframework"
+    with tempfile.TemporaryDirectory(dir=native) as stage:
+        package=Path(stage)/destination.name
+        command=["xcodebuild","-create-xcframework"]
+        for target in targets:
+            command.extend(["-library",str(root/"target"/target/"release/libdid_chat_ffi.a"),"-headers",str(headers)])
+        run(command+["-output",package])
+        if destination.exists():shutil.rmtree(destination)
+        package.rename(destination)
+    run(["swift","run","--package-path","checks/P2/consumer","--scratch-path",str(native/"swift-build"),"Consumer"])
+    files=sorted(p for p in destination.rglob("*") if p.is_file())
+else:
+    host=run(["rustc","-vV"],capture_output=True,text=True).stdout.split("host: ")[1].splitlines()[0]
+    os_name={"Darwin":"darwin","Linux":"linux"}[platform.system()]
+    arch={"arm64":"aarch64","aarch64":"aarch64","x86_64":"x86-64"}[platform.machine()]
+    lib=root/"target"/host/"release"/("libdid_chat_ffi."+suffix)
+    run(["cargo","build","--release","--locked","-p","did-chat-ffi","--lib","--target",host])
+    assets=native/"kotlin-resources"/(os_name+"-"+arch)
+    assets.mkdir(parents=True,exist_ok=True)
+    shutil.copyfile(lib,assets/lib.name)
+    if shutil.which("gradle"):
+        run(["gradle","--no-daemon","-p","kotlin",":jar",":consumer:compileKotlin"])
+    else:
+        cache=native/"gradle-cache"
+        cache.mkdir(exist_ok=True)
+        run(["docker","run","--rm","-v",str(root/"kotlin")+":/project",
+             "-v",str(generated)+":/generated:ro","-v",str(native/"kotlin-resources")+":/.local/native/kotlin-resources:ro",
+             "-v",str(cache)+":/home/gradle/.gradle","-w","/project",
+             "gradle:8.14.3-jdk21@sha256:21bd311ed01360c189b8870c6b6e988199ff10f72d445d02fb39d3cff9da91d7",
+             "gradle","--no-daemon","-PgeneratedDir=/generated",":jar",":consumer:compileKotlin"])
+    files=list((root/"kotlin/build/libs").glob("*.jar"))
+    if not files:raise SystemExit("Kotlin JAR missing")
+manifest={str(file.relative_to(root)):digest(file) for file in files}
+(native/(args.platform+"-sha256.json")).write_text(json.dumps(manifest,indent=2)+"\n")
+print("Verified local "+args.platform+" package and consumer.")

@@ -1,0 +1,7 @@
+[bindings.swift]
+module_name = "DidChat"
+ffi_module_name = "DidChatFFI"
+
+[bindings.kotlin]
+package_name = "org.didchat.core"
+cdylib_name = "did_chat_ffi"

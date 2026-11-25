@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Run the same phase checks on a developer host and in CI."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+TASKS = ("build", "fmt", "lint", "unit", "conformance", "stack", "acceptance", "ci")
+parser = argparse.ArgumentParser()
+parser.add_argument("task", choices=TASKS+("mirror",))
+parser.add_argument("--phase", default=None)
+args = parser.parse_args()
+if args.phase and not re.fullmatch(r"[PI][0-9]+[A-Z]?", args.phase):
+    parser.error("invalid phase")
+
+global_commands = {
+    "fmt": ["cargo", "fmt", "--all", "--", "--check"],
+    "build": ["cargo", "build", "--workspace", "--locked"],
+    "lint": ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
+}
+
+def selected(task):
+    if task in global_commands:
+        return [global_commands[task]] if args.phase in (None, "P0") else []
+    pattern = f"{args.phase or '*'}/{task}.py"
+    return [[sys.executable, str(path)] for path in sorted((ROOT / "checks").glob(pattern))]
+
+tasks = TASKS[:-1] if args.task == "ci" else [args.task]
+commands = [cmd for task in tasks for cmd in selected(task)]
+if not commands:
+    sys.exit(print(f"no tests: {args.task} {args.phase or 'all phases'}") or 3)
+for cmd in commands:
+    print("+", *cmd, flush=True)
+    result = subprocess.run(cmd)
+    if result.returncode:
+        sys.exit(result.returncode)

@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Verify complete unmodified upstream archives and assemble the local recipient directory."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import tarfile
+import tempfile
+from urllib.request import urlopen
+
+parser = argparse.ArgumentParser()
+parser.add_argument("destination", type=Path)
+parser.add_argument("--cache", type=Path, help="directory containing mas-source.tar.gz and synapse-source.tar.gz")
+args = parser.parse_args()
+args.destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+pins = json.loads(Path(__file__).with_name("images.json").read_text())
+manifest = []
+for component in ["mas", "synapse"]:
+    pin = pins[component]
+    source = pin["source"]
+    url = "https://codeload.github.com/{}/tar.gz/{}".format(source["repository"], source["revision"])
+    filename = "{}-{}.tar.gz".format(component, source["revision"])
+    with tempfile.NamedTemporaryFile(dir=args.destination) as tmp:
+        if args.cache:
+            reader = (args.cache / (component + "-source.tar.gz")).open("rb")
+        else:
+            reader = urlopen(url, timeout=120)
+        with reader:
+            shutil.copyfileobj(reader, tmp)
+        tmp.flush()
+        tmp.seek(0)
+        if hashlib.sha256(tmp.read()).hexdigest() != source["sha256"]:
+            raise SystemExit(component + " source checksum differs")
+        with tarfile.open(tmp.name, "r:gz") as archive:
+            entries = {m.name.partition("/")[2] for m in archive.getmembers() if m.isfile()}
+            missing = set(source["materials"]) - entries
+            if missing:
+                raise SystemExit(f"{component}: missing {sorted(missing)}")
+        shutil.copyfile(tmp.name, args.destination / filename)
+    manifest.append(dict(component=component, image=pin["upstream"] + "@" + pin["digest"],
+        version=pin["version"], url=url, file=filename, **source))
+(args.destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+print("Packaged both source archives with licences, notices, dependency locks and upstream build recipes.")

@@ -1,0 +1,8 @@
+services:
+  sygnal:
+    image: ${SYGNAL_IMAGE:?run deploy/render}
+    environment:
+      SYGNAL_CONF: /run/settings/sygnal.json
+    volumes:
+      - ${PUSH_SETTINGS:?private push settings directory required}:/run/settings:ro
+    ports: ["${PUSH_BIND:-127.0.0.1:5000}:5000"]

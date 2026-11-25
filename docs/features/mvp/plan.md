@@ -1,0 +1,161 @@
+# did-chat — MVP implementation plan
+
+Date: 2026-11-21. Moved from did-root-auth's plan (its P7 crypto-store test and P9 bindings and packaging) when messaging was separated from sign-in (did-root-auth D16), and extended to cover every requirement in [spec.md](spec.md). Updated on 2026-11-22 for did-root-auth D17: its Matrix reference-client tests joined P1, and the sign-in integration has its own plan. Updated 2026-11-24 for the selected complete deployment profile, standard refresh, stable account identity and source-distribution checks (D3, D4).
+Status: See the completion record for local validation and external gates.
+
+## 1. Scope and stopping point
+
+Implement the shared client core, its Swift and Kotlin packages, and the deployment configuration in [spec.md](spec.md), through locally validated code ready for review and integration. Stop before committing, pushing branches, opening pull requests, publishing packages or images, provisioning cloud resources, configuring DNS, or deploying. GitHub and host operations follow did-root-auth's `docs/features/mvp/orchestration.md` until this repository has its own.
+
+The sign-in integration and the local Matrix environment are planned in [../sign-in-integration/plan.md](../sign-in-integration/plan.md). The agent client, the wake gateway, host adapters, message handling, and control messages are not planned yet. Their spec and plan are written from the research notes first (spec §6, §7, §11). Connection screens and onboarding belong to each client's own spec; §7 lists the connection checks those clients' plans must include.
+
+**Entry dependencies.** The core signs in only through did-root-auth's client sign-in library, and tests against the local Matrix environment with the sign-in integration. P1 needs did-root-auth P4 and the applicable sign-in library work in P7, plus I2 for the profile selected by I1. The OIDC profile also needs did-root-auth P6A; the full fallback uses the P5/P6 integration APIs required by I2. No upstream-OIDC test is a prerequisite for a fallback-only deployment. Test each profile shipped as supported; mark unselected-profile tests not applicable with the I1 decision cited.
+
+## 2. Execution contract
+
+As in did-root-auth's plan §2. Every test has an ID (`P<phase>-<nn>`) and cites what it proves; citations are to this spec unless marked did-root-auth. `CI` means a deterministic command, written and run locally now, that the CI workflow runs once the code is pushed. `Review` means a check the reviewer performs on the pull request and records in the evidence. `Measure` means a recorded measurement, not a pass or fail. Status vocabulary: `not_started`, `in_progress`, `blocked`, `code_complete`.
+
+## 3. Phase dependencies
+
+| Phase | Work | Depends on | Parallelism |
+|---|---|---|---|
+| P0 | Workspace, test runners, and CI workflow | None | First; shared files |
+| P1 | Shared client core | P0; did-root-auth P4 and applicable P7; sign-in integration I2 for selected profile (P6A for OIDC) | Serial |
+| P2 | Swift and Kotlin bindings and packages | P1 | Serial |
+| P3 | Deployment configuration | P0; sign-in integration I1 (local environment and pinned images) and I2 (did-login image) | Alongside P1 and P2 |
+
+## 4. P0 — Workspace, test runners, and CI workflow
+
+**Dependencies:** none. **Status:** `code_complete`.
+
+- [x] Establish the Rust workspace for `core`, with `ffi` added in P2. Do not create empty implementations for the agent client or the wake gateway.
+- [x] Pin matrix-sdk at the version in spec §2, and record the Rust toolchain. The did-root-auth pins wait until its crates exist: the sign-in integration's I2 and this plan's P1 add them.
+- [x] Add formatting, lint, unit, and stack-test runners, documented in the README, each able to select one phase's tests.
+- [x] Write `.github/workflows/ci.yml` calling the same runners. Add ignores for credentials, local databases, and build output.
+
+| # | Test | Runs |
+|---|---|---|
+| P0-01 | From a clean checkout, build, format check, and lint pass with the pinned toolchain. | CI |
+| P0-02 | Each runner exists. A runner whose phase has no tests yet reports "no tests", never a pass. | CI |
+| P0-03 | matrix-sdk and the Rust toolchain are pinned exactly; a floating version or branch fails the check. §10.2 | CI |
+| P0-04 | No credentials in the tree: a secret scan passes, and generated-credential paths are ignored. | CI |
+| P0-05 | The CI workflow calls only the documented runners and passes a workflow linter. | CI |
+
+**Exit:** P0-01 to P0-05 pass. **Evidence:** status line with the commands, toolchain, and pinned revisions.
+
+## 5. P1 — Shared client core
+
+**Dependencies:** P0; did-root-auth P4 and applicable sign-in library work in P7; sign-in integration I2 for the selected profile (P6A for OIDC). **Status:** `code_complete`. Tests from did-root-auth's reference clients joined this phase with did-root-auth D17.
+
+**Entry:** the local Matrix environment starts with the sign-in integration, and did-root-auth’s sign-in library signs up and obtains a Matrix session through the selected profile.
+
+- [x] Pin did-root-auth's sign-in library at an exact version or git revision, and add it to P0-03's pin check (spec §10.1).
+- [x] Build `core` on the pinned `matrix-sdk` crate. Sign in only through the sign-in library, passing the platform signer through (spec §4, §4.1), and honor the profile in trusted discovery: follow MAS’s OIDC redirects without a browser, or obtain/restore the personal session through the signed integration login (sign-in integration spec §4). Reject absent/unknown modes and never switch profiles after an error.
+- [x] Keep the library's state and the SDK's store together per account and device, and enable the crypto-store lock in every process (spec §4.2).
+- [x] Implement and record the controlled client handover for reloaded credentials and the SDK-managed refresh path (spec §4.3).
+- [x] Enable the trust settings by default, create rooms encrypted, and enable no server-side key backup or secret storage (spec §5).
+- [x] Expose standard verification, with an explicit confirmation step for the caller, and report device and account-verification state separately (spec §5, §8.3).
+
+| # | Test | Runs |
+|---|---|---|
+| P1-01 | The core signs up through the sign-in library, obtains a Matrix session through the selected complete profile, hands it to the SDK, and syncs. OIDC follows MAS redirects without a browser; personal sessions use the signed integration response. The core builds no did-login request itself. §4, sign-in integration §4 | CI |
+| P1-02 | The core passes a P-256 software signer that returns DER to the library and never asks it for its private key; sign-in succeeds. §4.1 | CI |
+| P1-03 | Every process enables the crypto-store lock, and concurrent processes leave the crypto store consistent. Moved from did-root-auth P7-09. §4.2 | CI |
+| P1-04 | Two processes sharing one store keep one session. For OIDC, only one refreshes; rotated access/refresh credentials are stored atomically and reloaded by the other. Test concurrent refresh, lost responses, process crashes and stale writers against the pinned MAS/SDK behavior; use fresh DID sign-in only when recovery requires it. For personal sessions, use the sign-in library’s renewal lease. For external credential reload, quiesce the old client, release its store, restore the same session and device, reattach listeners, and verify resumed sync, pending work, and encryption keys. Record the handover and the behavior of ordinary SDK-managed refresh (§4.3, operator clarification 2026-11-24). §4.3, did-root-auth §9.3 | CI |
+| P1-05 | By default, room keys go only to devices signed by their own account's identity, and messages from devices that are not are not decrypted. §5 | CI |
+| P1-06 | When a verified user replaces their identity, sending to them fails with `VerifiedUserChangedIdentity` until the client resolves it. §5 | CI |
+| P1-07 | A client can change both trust settings through the core's configuration; the defaults apply when it does not. §5 | CI |
+| P1-08 | Rooms the core creates are encrypted, and the core enables no server-side key backup or secret storage by default. §5 | CI |
+| P1-09 | Standard verification through the core completes by QR code and by emoji comparison, and cross-signs the other account's master key. Receiving a scan event alone does not trust; the caller's explicit confirmation does. No custom pairing events are sent. §8.3, O9 | CI |
+| P1-10 | When a verified account's master key changes, the core reports the account as unverified until it is verified again. §8.3 | CI |
+| P1-11 | The core reports the device check and account verification separately; nothing in the core treats an accepted connection as verification. §5, §8.3 | CI |
+| P1-12 | The sign-in library is pinned exactly; the pin check fails on a floating version or branch. §10.1 | CI |
+| P1-13 | Two independently signed-up clients built on the core exchange encrypted messages. Moved from did-root-auth P7-10. Sign-in integration AC-6 | CI |
+| P1-14 | A device added through enrollment (did-root-auth §7.4) is cross-signed through verification and then receives room keys. Moved from did-root-auth P7-13. §5, sign-in integration §5 | CI |
+| P1-15 | The core rejects absent/unknown discovery modes and does not downgrade after failed sign-in. In OIDC mode it refuses an authorization response with the wrong issuer or MAS client ID, repeating the independent I2-17 probe through the real core. Sign-in integration §7 | CI |
+
+**Exit:** P1-01 to P1-15 pass for each profile shipped as supported. Record unselected-profile cases as not applicable. Real Secure Enclave signing and background execution are an iOS integration gate, not claimed by software-signer tests. **Evidence:** status line with the command and results.
+
+## 6. P2 — Swift and Kotlin bindings and packages
+
+**Dependencies:** P1. **Status:** `code_complete`. Moved from did-root-auth's P9.
+
+- [x] Add the narrow UniFFI interface for the implemented core operations; generate Swift and Kotlin bindings and compile local consumers.
+- [x] Prepare local XCFramework, Swift package, and Kotlin build recipes. Validate with local artifacts; do not invent a GitHub Release URL or checksum or publish a package. Platform toolchains unavailable on the implementation host remain explicit packaging blockers.
+- [x] Document native signer ownership, async and error handling, storage isolation, token renewal, and discovery for app implementers.
+
+| # | Test | Runs |
+|---|---|---|
+| P2-01 | Swift and Kotlin bindings generate, and a minimal consumer in each compiles against the implemented API. Moved from did-root-auth P9-01. §4 | CI |
+| P2-02 | The bindings are generated from the core's own UniFFI surface, not `matrix-sdk-ffi`, and the Swift and Kotlin packages contain no Matrix client or crypto state machine of their own. §4 | Review |
+| P2-03 | `Package.swift` at the repository root resolves against a locally built XCFramework, and the minimal Swift consumer builds with it. §10.1 | CI |
+| P2-04 | The artifacts contain no credentials, invented release URLs or checksums, or undeclared runtime dependencies. Moved from did-root-auth P9-03. | CI |
+
+**Exit:** P2-01 to P2-04 pass on the toolchains available. A missing toolchain is recorded as incomplete packaging, not as a failure of the core. **Evidence:** status line, local checksums, and consumer build logs.
+
+## 7. Client conformance checks
+
+Connections are client conventions (spec §8), so the core does not implement them. Each client's own plan, starting with the iOS app's and the agent client's, includes these tests.
+
+| # | Test | Runs |
+|---|---|---|
+| C-01 | Accepting a second invitation from the same account reuses the existing connection: one connection per pair of accounts. §8.2 | Client plan |
+| C-02 | After a participant adds a device or replaces its key, its connections are unchanged and no new connection is created. §8.2 | Client plan |
+| C-03 | The application's own identifier for a participant maps to one Matrix user ID, never to a device dID. §8.2 | Client plan |
+| C-04 | A connection exists only after both participants accept it; an invitation alone creates none. §8.1 | Client plan |
+| C-05 | A control message is acted on only when the device check, account verification, and the connection all pass; a failure of any one rejects it. §5, §8.3 | Client plan |
+| C-06 | Display names and avatars never decide identity or authorization: two accounts with the same display name stay distinct. §8.4 | Client plan |
+
+## 8. P3 — Deployment configuration
+
+**Dependencies:** P0; sign-in integration I1 and I2. **Status:** `blocked`.
+
+**Entry:** the local Matrix environment's pinned images and the did-login image (sign-in integration I1, I2) are available.
+
+- [x] Write `deploy/` Compose definitions for the homeserver bundle (Synapse, MAS, did-login, PostgreSQL, reverse proxy) and the app-side services (Sygnal), with production settings as named templates and no real credentials (spec §10.4).
+- [x] Route did-login's signed client endpoints through the reverse proxy over HTTPS. Keep did-login's, MAS's, and Synapse's admin APIs off the public routes, and did-login's upstream connections on the private network (spec §10.4).
+- [ ] Pin every image by version and digest, pulled from the project's mirror (spec §10.2).
+- [x] Configure Synapse's message retention with a configurable window, defaulting to seven days (spec §9, O6).
+- [x] Make the server name a required setting with no default (O8).
+- [x] Configure the federation allowlist from deployment settings (spec §10.4).
+- [x] Measure what remains after a purge (spec §9).
+
+| # | Test | Runs |
+|---|---|---|
+| P3-01 | Every image (Synapse, MAS, did-login, PostgreSQL, Sygnal) is pinned by version and digest and pulled from the configured mirror. §10.2 | CI |
+| P3-02 | The bundle starts locally from the production definition using the profile selected by I1. Through HTTPS discovery a client signs up, obtains a Matrix session through that profile and renews it under spec §4.3: standard MAS refresh for OIDC, signed login for personal sessions. §10.4, sign-in integration §4, §7 | CI |
+| P3-03 | Synapse's database uses the `C` locale, and federation is delegated through `/.well-known/matrix/server` on port 443. §10.4 | CI |
+| P3-04 | Starting without a server name fails and names the setting. O8 | CI |
+| P3-05 | Message retention is configured, defaults to seven days, and can be changed by configuration. §9, O6 | CI |
+| P3-06 | After a purge, record what remains in state events, to-device queues, media, push and notification tables, logs, replicas, and backups. §9 | Measure |
+| P3-07 | No credentials in deploy files; Sygnal push credentials, provider token-signing and subject-derivation secrets, and fallback-only MAS/Synapse admin credentials are referenced by name only. Backup configuration preserves account-ID reservations and subject mappings together with provider secrets. §10.4, did-root-auth §7.12 | CI |
+| P3-08 | Through the reverse proxy's public routes, did-login's admin API, MAS's admin API, and Synapse's admin endpoints are unreachable, while did-login's signed client endpoints and OAuth endpoints are reachable. did-login reaches PostgreSQL, and with the fallback MAS's and Synapse's admin APIs, only on the private network. §10.4, did-root-auth §7.9, §7.12 | CI |
+| P3-09 | On the local environment's two-homeserver profile (§10.3), the federation allowlist admits the listed server and refuses others. Moved from did-root-auth P8-06. §10.4 | CI |
+| P3-10 | Every mirrored Synapse/MAS image digest has a manifest identifying matching Corresponding Source and required build materials, retained licence/notices, and source access for recipients. Check the manifest and packaged source locally before publication; this plan publishes nothing. §10.2 | CI |
+
+**Exit:** P3-01 to P3-05 and P3-07 to P3-10 pass, and P3-06's measurements are recorded. **Evidence:** status line and the sanitized measurement report.
+
+## 9. Risks
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| The crypto-store lock misbehaves between processes | Corrupted crypto state | P1-03 tests it before any agent relies on it |
+| A stale client keeps syncing or writing during credential reload | Lost updates or broken encryption continuity | P1-04 checks the controlled handover and shared-store lock |
+| did-root-auth's sign-in library changes under the core | The core breaks on update | Exact pins (P0-03, P1-12); each bump is its own change |
+| Swift or Kotlin toolchains are unavailable | Packaging incomplete | P2 records it; the core (P1) doesn't depend on it |
+
+## 10. Cross-repository work
+
+- **`did-root-auth`:** the sign-in library this plan pins, and the `did-login` crate and conformance tests the sign-in integration pins (spec §11). This repository changes nothing there.
+- **This repository:** the sign-in integration's plan, which P1 and P3 depend on.
+- **`mpas-companions-ios`:** apply `docs/handoffs/mpas-companions-ios.md` to the iOS spec. After P2, the app consumes the Swift package and implements the Secure Enclave signer.
+- **This repository, later:** the agent client's spec and plan in `docs/features/agent-client/`.
+
+## 11. Completion record
+
+| Phase | Status | Evidence |
+|---|---|---|
+| P0 | code_complete | 2026-11-24, macOS arm64, Rust 1.100.0. `scripts/check ci --phase P0` passed P0-01–05 with actionlint 1.7.7 and Gitleaks 8.30.1. Also ran `scripts/check build`, `scripts/check fmt`, and `scripts/check lint` in a fresh source-only copy with an empty target directory (unborn branch). Cargo.lock resolves matrix-sdk 0.19.1. Local evidence only. |
+| P1 | code_complete | `scripts/check ci --phase P1` passed the native two-process, three-account SDK suite and all three discovery refusals. [Client evidence](client-evidence.md). |
+| P2 | code_complete | `scripts/check ci --phase P2` generated and compiled both native consumers. The root Swift package linked the local XCFramework and executed the consumer. The Kotlin JAR contains the Apple Silicon native library. [Package results and local checksums](client-evidence.md#native-packages). |
+| P3 | blocked | `scripts/check stack --phase P3` passed production-definition HTTPS signup/renewal, delegation, genuine two-server federation, purge measurement, source download/verification and the separate Sygnal smoke. `scripts/check mirror --phase P3` returned 77. P3-01 requires the project mirror and mirrored did-login digest. [Deployment evidence](deployment-evidence.md). |

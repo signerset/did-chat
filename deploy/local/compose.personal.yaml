@@ -1,0 +1,40 @@
+services:
+  op:
+    image: ${PROVIDER_IMAGE}
+    build:
+      context: ../..
+      dockerfile: deploy/local/Provider.Dockerfile
+      additional_contexts:
+        root_auth: ../../../did-root-auth
+    pull_policy: never
+    user: !reset null
+    entrypoint: !override ["/usr/local/bin/did-chat-login"]
+    volumes: !override
+      - ${STATE}/provider:/run/provider:ro
+      - ${STATE}/mas/ca.pem:/run/chat-ca.pem:ro
+      - provider_private:/var/lib/did-login
+    environment:
+      DID_CHAT_INTEGRATION_CONFIG: /run/provider/integration.json
+      DID_LOGIN_ISSUER: https://op.${SITE}
+      DID_LOGIN_DB_PASSWORD_FILE: /run/provider/db-password
+      DID_LOGIN_DB_USER: didlogin
+      DID_LOGIN_LISTEN: 0.0.0.0:8090
+      DID_LOGIN_ADMIN_LISTEN: 0.0.0.0:8091
+      DID_LOGIN_ADMIN_CREDENTIAL_FILE: /run/provider/operator-credential
+      DID_LOGIN_SIGNUP_MODES: ${SIGNUP_MODES:-open}
+      DID_LOGIN_DEVELOPMENT: "true"
+      DID_LOGIN_SESSION_TTL: ${SESSION_TTL:-900}
+      DID_LOGIN_UPSTREAM_TIMEOUT: 15
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","curl","-fsS","http://127.0.0.1:8090/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  probe:
+    volumes: !override
+      - ./probe.py:/probes/probe.py:ro
+      - ${STATE}/mas/ca.pem:/config/ca.pem:ro
+volumes:
+  provider_private:

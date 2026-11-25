@@ -1,0 +1,25 @@
+[package]
+name = "did-chat-ffi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+did-chat-core = { path = "../core", version = "=0.1.0" }
+did-login-client = { path = "../../did-root-auth/crates/did-login-client", version = "=0.1.0" }
+uniffi = { version = "=0.32.2", features = ["tokio"] }
+async-trait = "=0.1.92"
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", features = ["sync"] }
+
+[features]
+generator = ["uniffi/cli"]
+
+[[bin]]
+name = "did-chat-bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["generator"]

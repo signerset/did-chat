@@ -1,0 +1,12 @@
+**
+!Cargo.toml
+!Cargo.lock
+!integration/
+!integration/**
+!core/
+!core/**
+!ffi/
+!ffi/**
+!deploy/
+!deploy/local/
+!deploy/local/Provider.Dockerfile

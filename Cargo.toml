@@ -1,0 +1,11 @@
+[workspace]
+members = ["core", "integration", "ffi"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "qrcode", "sqlite", "rustls-aws-lc-rs"] }

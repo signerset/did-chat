@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Manage one of two isolated disposable Matrix stacks."""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import re
+from personal import prepare
+import shutil
+import subprocess
+import tempfile
+import time
+
+here = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser()
+parser.add_argument("action", choices=["up", "stop", "clean", "probe", "prepare", "image"])
+parser.add_argument("--feasibility",action="store_true",help="use the isolated I1 probes")
+parser.add_argument("--second", action="store_true")
+parser.add_argument("--suite", choices=["ready", "personal", "oidc"], default="ready")
+args = parser.parse_args()
+instance = os.environ.get("DID_CHAT_STACK_INSTANCE","two" if args.second else "one")
+if not re.fullmatch("[a-z0-9][a-z0-9-]{0,38}",instance):parser.error("invalid local stack name")
+site = instance + ".siwk.test"
+state = here.parents[1] / ".local" / (("matrix-" if args.feasibility else "personal-") + instance)
+provider = "01J00000000000000000000001"
+admin = "01J00000000000000000000002"
+client = "01J00000000000000000000003"
+env = dict(os.environ, STATE=str(state), LOCAL_UID=str(os.getuid()), LOCAL_GID=str(os.getgid()),
+           SITE=site, PROVIDER_IMAGE="didchat-provider:"+instance,LOCAL_PORT=os.environ.get("DID_CHAT_STACK_PORT",("18444" if args.second else "18443") if args.feasibility else ("18544" if args.second else "18543")))
+compose = ["docker", "compose", "-f", str(here / "compose.yaml"), "-p", ("didchat-i1-" if args.feasibility else "didchat-personal-") + instance]
+if not args.feasibility:
+    compose.extend(["-f",str(here/"compose.personal.yaml")])
+
+def run(*command, **kwargs):
+    return subprocess.run(command, check=True, env=env, **kwargs)
+
+def create(stage):
+    for name in ["pg", "data", "synapse", "mas", "op", "probe", "tls"]:
+        (stage / name).mkdir()
+    def save(name, value):
+        (stage / name).write_text(value if isinstance(value, str) else json.dumps(value))
+    def secret():
+        return secrets.token_hex(32)
+    db = {k: secret() for k in ("mas", "syn", "admin")}
+    for name, value in db.items():
+        save("pg/" + name + "-password", value)
+    # The postgres image drops privileges during init. Only this isolated
+    # subdirectory is mounted in that container. Its host parent is mode 0700.
+    (stage/"pg").chmod(0o755)
+    for file in (stage/"pg").iterdir():
+        file.chmod(0o444)
+    shared, admin_secret, broker_secret = secret(), secret(), secret()
+    with tempfile.TemporaryDirectory(dir=stage) as directory:
+        ca = Path(directory)
+        def openssl(*params):
+            run("openssl", *params, cwd=ca, stderr=subprocess.DEVNULL)
+        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
+                "-subj", "/CN=did-chat disposable CA", "-addext", "basicConstraints=critical,CA:TRUE",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-addext", "subjectKeyIdentifier=hash",
+                "-keyout", "ca.key", "-out", str(stage/"mas/ca.pem"))
+        openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN=mas.{site}",
+                "-keyout", str(stage/"tls/key.pem"), "-out", "server.csr")
+        (ca/"extensions").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+            + "keyUsage=critical,digitalSignature,keyEncipherment\nauthorityKeyIdentifier=keyid,issuer\nsubjectKeyIdentifier=hash\n"
+            + f"subjectAltName=DNS:{site},DNS:mas.{site},DNS:op.{site},DNS:matrix.{site}\n")
+        openssl("x509", "-req", "-days", "30", "-in", "server.csr", "-CA", str(stage/"mas/ca.pem"),
+                "-CAkey", "ca.key", "-set_serial", "1", "-extfile", "extensions", "-out", str(stage/"tls/cert.pem"))
+    shutil.copyfile(stage/"mas/ca.pem", stage/"probe/ca.pem")
+    for component in ["mas","op"]:
+        run("openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:2048",
+            "-out",str(stage/component/"rsa.pem"), stderr=subprocess.DEVNULL)
+    save("op/provider.json", {"issuer":f"https://op.{site}", "client_id":"mas",
+         "secret":broker_secret,"redirect":f"https://mas.{site}/upstream/callback/{provider}"})
+    save("probe/client.json", {"client_id":admin,"client_secret":admin_secret, "native":client, "homeserver_secret":shared})
+    save("synapse/synapse.json", {"server_name":site, "public_baseurl":f"https://matrix.{site}/",
+        "pid_file":"/data/homeserver.pid","report_stats":False,"signing_key_path":"/data/server.signing.key",
+        "media_store_path":"/data/media","macaroon_secret_key":secret(),"form_secret":secret(),
+        "listeners":[{"port":8008,"type":"http","bind_addresses":["0.0.0.0"],
+                      "resources":[{"names":["client","federation"],"compress":False}]}],
+        "database":{"name":"psycopg2","args":{"host":"postgres","database":"synapse","user":"synapse","password":db["syn"]}},
+        "matrix_authentication_service":{"enabled":True,"endpoint":"http://mas:8080/","secret":shared},
+        "enable_registration":False,"password_config":{"enabled":False}})
+    listener = lambda port, resources: {"name":str(port),"binds":[{"address":f"0.0.0.0:{port}"}],
+                                        "resources":[{"name":r} for r in resources]}
+    save("mas/mas.json", {"http":{"public_base":f"https://mas.{site}/","listeners":[
+        listener(8080,["discovery","human","oauth","compat","graphql"]),listener(8081,["adminapi","health"])]},
+        "database":{"uri":f"postgresql://mas:{db['mas']}@postgres/mas?sslmode=disable"},
+        "matrix":{"kind":"synapse","homeserver":site,"endpoint":"http://synapse:8008","secret":shared},
+        "secrets":{"encryption":secret(),"keys":[{"kid":"local","key_file":"/config/rsa.pem"}]},
+        "passwords":{"enabled":False},"account":{"password_registration_enabled":False},
+        "policy":{"data":{"admin_clients":[admin]}},
+        "clients":[{"client_id":admin,"client_auth_method":"client_secret_basic","client_secret":admin_secret},
+                   {"client_id":client,"client_auth_method":"none","redirect_uris":["http://127.0.0.1:8877/cb"]}],
+        "upstream_oauth2":{"providers":[{"id":provider,"issuer":f"https://op.{site}",
+            "client_id":"mas","client_secret":broker_secret,"token_endpoint_auth_method":"client_secret_basic",
+            "scope":"openid profile","pkce_method":"always","on_backchannel_logout":"logout_all",
+            "claims_imports":{"skip_confirmation":True,"localpart":{"action":"require","template":"{{ user.sub }}","on_conflict":"fail"},
+                              "displayname":{"action":"force","template":"{{ user.preferred_username }}"},"email":{"action":"ignore"}}}]}})
+    blocks = []
+    for host, upstream in [("mas","mas:8080"), ("matrix","synapse:8008"), ("op","op:8090")]:
+        blocks.append(f"""server {{
+          listen 443 ssl; server_name {host}.{site};
+          ssl_certificate /config/cert.pem; ssl_certificate_key /config/key.pem;
+          location ~ ^/(?:_synapse/admin|api/admin) {{ return 404; }}
+          location / {{ proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https;
+                        proxy_pass http://{upstream}; }}
+        }}""")
+    save("tls/nginx.conf", "events {} http { access_log off; " + "\n".join(blocks) + " }")
+
+if args.action in ("up","prepare","image"):
+    if not state.exists():
+        os.umask(0o077)
+        state.parent.mkdir(parents=True, exist_ok=True)
+        temp = Path(tempfile.mkdtemp(prefix=state.name+"-", dir=state.parent))
+        try:
+            create(temp)
+            if not args.feasibility:prepare(temp,site,admin)
+            temp.rename(state)
+        finally:
+            if temp.exists():
+                shutil.rmtree(temp)
+    if args.action == "prepare":
+        raise SystemExit(0)
+    if args.feasibility:
+        run(*compose,"up","-d")
+        for _ in range(40):
+            check = subprocess.run(compose+["run","--rm","--no-deps","probe","ready"],env=env,capture_output=True)
+            if check.returncode == 0:
+                print("Synapse, MAS and fixture provider ready")
+                break
+            time.sleep(1)
+        else:
+            raise SystemExit("local readiness timed out; inspect compose ps and service startup logs")
+    else:
+        run(*compose,"build","op")
+        details=json.loads(subprocess.check_output(["docker","image","inspect",env["PROVIDER_IMAGE"]],env=env))[0]
+        digest=details["Descriptor"]["digest"]
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}",digest):
+            raise SystemExit("local image manifest digest unavailable")
+        repo=env["PROVIDER_IMAGE"].split(":")[0]
+        env["PROVIDER_IMAGE"]=repo+"@"+digest
+        (state/"image-pin").write_text(env["PROVIDER_IMAGE"])
+        if args.action == "image":
+            raise SystemExit(0)
+        run(*compose,"up","-d","--no-build","--wait","--wait-timeout","120")
+        exists=subprocess.run(compose+["exec","-T","op","test","-s","/var/lib/did-login/synapse-operator"],env=env)
+        if exists.returncode:
+            run(*compose,"exec","-T","op","/usr/local/bin/did-chat-login","bootstrap-local-operator")
+        print("Full personal-session provider ready at "+env["PROVIDER_IMAGE"])
+elif args.action == "probe":
+    run(*compose,"run","--rm","--no-deps","probe",args.suite)
+elif args.action == "stop":
+    run(*compose,"stop")
+else:
+    run(*compose,"down","--volumes","--remove-orphans")
+    if state.exists():
+        shutil.rmtree(state)

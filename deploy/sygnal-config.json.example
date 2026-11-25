@@ -1,0 +1,35 @@
+{
+  "http": {
+    "bind_addresses": [
+      "0.0.0.0"
+    ],
+    "port": 5000
+  },
+  "apps": {
+    "APP_BUNDLE_ID": {
+      "type": "apns",
+      "keyfile": "/run/settings/apns.p8",
+      "key_id": "APNS_KEY_ID",
+      "team_id": "APNS_TEAM_ID",
+      "topic": "APP_BUNDLE_ID"
+    }
+  },
+  "log": {
+    "setup": {
+      "version": 1,
+      "disable_existing_loggers": false,
+      "handlers": {
+        "stderr": {
+          "class": "logging.StreamHandler",
+          "stream": "ext://sys.stderr"
+        }
+      },
+      "root": {
+        "handlers": [
+          "stderr"
+        ],
+        "level": "INFO"
+      }
+    }
+  }
+}

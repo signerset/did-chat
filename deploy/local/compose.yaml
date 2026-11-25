@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:17.7-bookworm@sha256:86e0b703649d7a792bd9243ee28afc9d8f7c6b2b5638077c9d6882d4d472bbfd
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/init/admin-password
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ${STATE}/pg:/run/init:ro
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+  synapse:
+    image: &synapse ghcr.io/element-hq/synapse:v1.165.0@sha256:673b4223c81a7634fd07d832b939a58f97081cfdaae7cdd2d1664cdcf7611b62
+    environment:
+      SYNAPSE_CONFIG_PATH: /config/synapse.json
+      UID: ${LOCAL_UID}
+      GID: ${LOCAL_GID}
+    volumes:
+      - ${STATE}/synapse:/config:ro
+      - ${STATE}/data:/data
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8008/health', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 45
+  mas:
+    image: ghcr.io/element-hq/matrix-authentication-service:1.28.0@sha256:494c67f08ee8344368f4ed336611dea02b26c4e058bf37a212d090d50b612659
+    command: ["server", "-c", "/config/mas.json"]
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    environment:
+      SSL_CERT_FILE: /config/ca.pem
+    volumes:
+      - ${STATE}/mas:/config:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+  op:
+    image: *synapse
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/jwks', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    entrypoint: ["python", "/fixtures/provider.py"]
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    volumes:
+      - ./provider.py:/fixtures/provider.py:ro
+      - ${STATE}/op:/config:ro
+  tls:
+    image: nginx:1.28.0-alpine@sha256:30f1c0d78e0ad60901648be663a710bdadf19e4c10ac6782c235200619158284
+    volumes:
+      - ${STATE}/tls:/config:ro
+    command: ["nginx", "-c", "/config/nginx.conf", "-g", "daemon off;"]
+    ports: ["127.0.0.1:${LOCAL_PORT}:443"]
+    networks:
+      default:
+        aliases: ["mas.${SITE}", "op.${SITE}", "matrix.${SITE}"]
+    depends_on: [op, synapse, mas]
+  probe:
+    image: *synapse
+    profiles: [checks]
+    entrypoint: ["python", "/probes/probe.py"]
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    environment:
+      SITE: ${SITE}
+      REQUESTS_CA_BUNDLE: /config/ca.pem
+      SSL_CERT_FILE: /config/ca.pem
+    volumes:
+      - ./probe.py:/probes/probe.py:ro
+      - ${STATE}/probe:/config:ro
+volumes:
+  pgdata:

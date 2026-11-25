@@ -1,0 +1,12 @@
+# Matrix personal-session integration
+
+Local validation used unmodified MAS 1.28.0 and Synapse 1.165.0 with PostgreSQL 17.7 and the PostgreSQL-backed did-login. The local build imports the sibling repository's did-login and integration-conformance crates at exact version 0.1.0 and starts the built image by its local manifest digest. Each generated deployment records that digest in its private instance directory. The admin client uses an ES256 assertion to obtain a MAS admin token. MAS has only the client’s public JWK. The separate Synapse admin bearer stays in the provider’s private volume.
+
+| Check | Observed result |
+|---|---|
+| `matrix-conformance` in the disposable provider | Passed the shared integration contract against MAS and Synapse. The runner kept calling whoami on a rotated credential through the documented propagation interval. Device identity and lookups survived regeneration. A revoked session and its Matrix device disappeared. |
+| `node checks/I2/crash.mjs i2-validation 18545 .local/personal-i2-validation` | Passed process termination after MAS user creation, session creation, revocation and device removal, before did-login persisted its next step. Retrying signup found exactly one user, one session and one Matrix device. Reconciliation completed removal. An abandoned signup left the MAS account locked, the session revoked and the name unavailable. |
+| Native P-256 client | The sibling did-login-client obtained an actual Matrix personal session through trusted local TLS and a platform-style DER signer. |
+| `checks/I2/profile.mjs` | The homeserver advertised the complete fallback at its trusted base URL. A different key and wrong signed request type could not authorize reset. Two enrolled keys reached one Matrix user. After removal, the original key and retained personal credential failed, and the replacement device remained. After the ten-minute Synapse allowance expired, uploading another master key again required approval (HTTP 401). |
+
+The reproducible command is `scripts/check stack --phase I2`. It creates its own instance, checks that the MAS client key and provider private volume are isolated, refuses an incompatible mode, invokes the common contract, waits through Synapse’s real reset window and cleans up the instance. Ordinary MAS refresh and the preferred-profile test cases are inapplicable to the profile chosen by I1. Its lock behavior requires the provider to refuse approval-mode signup at startup.

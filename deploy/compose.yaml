@@ -1,0 +1,88 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?run deploy/render}
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/init/admin-password
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ${PRIVATE_SETTINGS}/pg:/run/init:ro
+      - ./local/init-db.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  mas:
+    image: ${MAS_IMAGE:?run deploy/render}
+    command: ["server","-c","/config/mas.json"]
+    user: "${SERVICE_UID}:${SERVICE_GID}"
+    environment:
+      SSL_CERT_FILE: /config/ca.pem
+    volumes:
+      - ${PRIVATE_SETTINGS}/mas:/config:ro
+    networks: [backend]
+    depends_on:
+      postgres: {condition: service_healthy}
+  synapse:
+    image: ${SYNAPSE_IMAGE:?run deploy/render}
+    environment:
+      SYNAPSE_CONFIG_PATH: /config/synapse.json
+      UID: ${SERVICE_UID}
+      GID: ${SERVICE_GID}
+    volumes:
+      - ${OUTPUT}/synapse:/config:ro
+      - ${PRIVATE_SETTINGS}/data:/data
+    networks: [backend]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8008/health', timeout=3)"]
+      interval: 3s
+      timeout: 4s
+      retries: 45
+  op:
+    image: ${DID_LOGIN_IMAGE:?run deploy/render}
+    environment:
+      DID_LOGIN_ISSUER: https://op.${SERVER_NAME:?SERVER_NAME is required}
+      DID_LOGIN_DB_PASSWORD_FILE: /run/provider/db-password
+      DID_LOGIN_DB_USER: didlogin
+      DID_LOGIN_LISTEN: 0.0.0.0:8090
+      DID_LOGIN_ADMIN_LISTEN: 0.0.0.0:8091
+      DID_LOGIN_ADMIN_CREDENTIAL_FILE: /run/provider/operator-credential
+      DID_LOGIN_SIGNUP_MODES: ${SIGNUP_MODES:-issuer}
+      DID_LOGIN_ISSUER_KEYS_FILE: /run/provider/trusted-issuers.json
+      DID_CHAT_INTEGRATION_CONFIG: /run/provider/integration.json
+    volumes:
+      - ${PRIVATE_SETTINGS}/provider:/run/provider:ro
+      - ${PRIVATE_SETTINGS}/mas/ca.pem:/run/chat-ca.pem:ro
+      - provider_private:/var/lib/did-login
+    networks: [backend]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","curl","-fsS","http://127.0.0.1:8090/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  tls:
+    image: ${TLS_IMAGE:?run deploy/render}
+    command: ["nginx","-c","/config/nginx.conf","-g","daemon off;"]
+    volumes:
+      - ${OUTPUT}/proxy:/config:ro
+      - ${PRIVATE_SETTINGS}/tls/cert.pem:/run/tls/cert.pem:ro
+      - ${PRIVATE_SETTINGS}/tls/key.pem:/run/tls/key.pem:ro
+      - ${SOURCE_DIR:?recipient source directory required}:/source:ro
+    ports: ["${HTTPS_BIND:-0.0.0.0:443}:443"]
+    networks:
+      edge: {}
+      backend:
+        aliases: ["${SERVER_NAME}", "matrix.${SERVER_NAME}", "mas.${SERVER_NAME}", "op.${SERVER_NAME}"]
+    depends_on: [mas, synapse, op]
+networks:
+  edge: {}
+  backend: {}
+volumes:
+  pgdata: {}
+  provider_private: {}

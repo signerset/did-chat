@@ -1,0 +1,26 @@
+# did-chat
+
+Rust client and Matrix deployment for DID-chat. The workspace pins matrix-sdk 0.19.1, including its encryption, SQLite, and QR verification features.
+
+## Local validation
+
+Use Rust 1.100.0 with rustfmt and Clippy, Python 3.9 or newer, Git, actionlint 1.7.7, and Gitleaks 8.30.1. Run from this repository.
+
+```sh
+scripts/check build
+scripts/check fmt
+scripts/check lint
+scripts/check unit --phase P0
+scripts/check conformance
+scripts/check stack
+scripts/check acceptance
+scripts/check ci
+```
+
+Every runner accepts `--phase`. A selection without checks prints `no tests` and exits 3. Build, formatting, and lint are workspace checks owned by P0. The aggregate runs each implemented check and stops on the first failure. `scripts/ci-tools` installs checksum-verified validation tools into the disposable Linux CI workspace.
+
+The sign-in integration plan governs profile selection. The client and package work follow its I1 and I2 gates.
+
+Use sibling checkouts named `did-chat` and `did-root-auth`. Both local crates use exact versions. Hosted CI needs `DID_ROOT_AUTH_REV` set to the compatible full commit after the operator creates it, and read access to that repository. The optional `DID_ROOT_AUTH_READ_TOKEN` is the name of the private CI credential.
+
+`scripts/check ci --phase P1` starts a fresh personal-session stack and exercises the SDK with real processes. `scripts/check ci --phase P2` builds the native packages and their consumers on the available platform. `scripts/check stack --phase P3` validates the production definition on loopback. `scripts/check mirror --phase P3` separately pulls the configured project mirror and returns 77 if its coordinates are absent. Native and deployment inputs are documented in [packages/native.md](packages/native.md) and [deploy/README.md](deploy/README.md).
