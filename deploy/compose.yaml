@@ -53,19 +53,17 @@ services:
       DID_LOGIN_ADMIN_CREDENTIAL_FILE: /run/provider/operator-credential
       DID_LOGIN_SIGNUP_MODES: ${SIGNUP_MODES:-issuer}
       DID_LOGIN_ISSUER_KEYS_FILE: /run/provider/trusted-issuers.json
-      DID_CHAT_INTEGRATION_CONFIG: /run/provider/integration.json
+      DID_LOGIN_REQUIRE_LOGOUT: "true"
+      DID_LOGIN_LOGOUT_CA_FILE: /run/chat-ca.pem
     volumes:
-      - ${PRIVATE_SETTINGS}/provider:/run/provider:ro
+      - ${PRIVATE_SETTINGS}/provider/db-password:/run/provider/db-password:ro
+      - ${PRIVATE_SETTINGS}/provider/operator-credential:/run/provider/operator-credential:ro
+      - ${PRIVATE_SETTINGS}/provider/trusted-issuers.json:/run/provider/trusted-issuers.json:ro
       - ${PRIVATE_SETTINGS}/mas/ca.pem:/run/chat-ca.pem:ro
       - provider_private:/var/lib/did-login
     networks: [backend]
     depends_on:
       postgres: {condition: service_healthy}
-    healthcheck:
-      test: ["CMD","curl","-fsS","http://127.0.0.1:8090/ready"]
-      interval: 3s
-      timeout: 3s
-      retries: 40
   tls:
     image: ${TLS_IMAGE:?run deploy/render}
     command: ["nginx","-c","/config/nginx.conf","-g","daemon off;"]

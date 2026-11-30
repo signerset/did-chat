@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "integration", "ffi"]
+members = ["core", "ffi"]
 resolver = "3"
 
 [workspace.package]

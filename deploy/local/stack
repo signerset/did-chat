@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import re
-from personal import prepare
+
 import shutil
 import subprocess
 import tempfile
@@ -17,22 +17,22 @@ parser = argparse.ArgumentParser()
 parser.add_argument("action", choices=["up", "stop", "clean", "probe", "prepare", "image"])
 parser.add_argument("--feasibility",action="store_true",help="use the isolated I1 probes")
 parser.add_argument("--second", action="store_true")
-parser.add_argument("--suite", choices=["ready", "personal", "oidc", "reset-window"], default="ready")
+parser.add_argument("--suite", choices=["ready", "oidc", "reset-window", "compatibility"], default="ready")
 args = parser.parse_args()
 instance = os.environ.get("DID_CHAT_STACK_INSTANCE","two" if args.second else "one")
 if not re.fullmatch("[a-z0-9][a-z0-9-]{0,38}",instance):parser.error("invalid local stack name")
 site = instance + ".siwk.test"
-state = here.parents[1] / ".local" / (("matrix-" if args.feasibility else "personal-") + instance)
+state = here.parents[1] / ".local" / (("matrix-" if args.feasibility else "oidc-") + instance)
 provider = "01J00000000000000000000001"
-admin = "01J00000000000000000000002"
+
 client = "01J00000000000000000000003"
 env = dict(os.environ, STATE=str(state), LOCAL_UID=str(os.getuid()), LOCAL_GID=str(os.getgid()),
            SITE=site, PROVIDER_IMAGE="didchat-provider:"+instance,LOCAL_PORT=os.environ.get("DID_CHAT_STACK_PORT",("18444" if args.second else "18443") if args.feasibility else ("18544" if args.second else "18543")))
-compose = ["docker", "compose", "-f", str(here / "compose.yaml"), "-p", ("didchat-i1-" if args.feasibility else "didchat-personal-") + instance]
+compose = ["docker", "compose", "-f", str(here / "compose.yaml"), "-p", ("didchat-i1-" if args.feasibility else "didchat-oidc-") + instance]
 if args.feasibility:
     compose.extend(["-f", str(here/"compose.feasibility.yaml")])
 else:
-    compose.extend(["-f",str(here/"compose.personal.yaml")])
+    compose.extend(["-f",str(here/"compose.oidc.yaml")])
 
 def run(*command, **kwargs):
     return subprocess.run(command, check=True, env=env, **kwargs)
@@ -52,7 +52,7 @@ def create(stage):
     (stage/"pg").chmod(0o755)
     for file in (stage/"pg").iterdir():
         file.chmod(0o444)
-    shared, admin_secret, broker_secret = secret(), secret(), secret()
+    shared, broker_secret = secret(), secret()
     with tempfile.TemporaryDirectory(dir=stage) as directory:
         ca = Path(directory)
         def openssl(*params):
@@ -69,12 +69,13 @@ def create(stage):
         openssl("x509", "-req", "-days", "30", "-in", "server.csr", "-CA", str(stage/"mas/ca.pem"),
                 "-CAkey", "ca.key", "-set_serial", "1", "-extfile", "extensions", "-out", str(stage/"tls/cert.pem"))
     shutil.copyfile(stage/"mas/ca.pem", stage/"probe/ca.pem")
-    for component in ["mas","op"]:
+    for component in (["mas","op"] if args.feasibility else ["mas"]):
         run("openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:2048",
             "-out",str(stage/component/"rsa.pem"), stderr=subprocess.DEVNULL)
-    save("op/provider.json", {"issuer":f"https://op.{site}", "client_id":"mas",
+    if args.feasibility:
+        save("op/provider.json", {"issuer":f"https://op.{site}", "client_id":"mas",
          "secret":broker_secret,"redirect":f"https://mas.{site}/upstream/callback/{provider}"})
-    save("probe/client.json", {"client_id":admin,"client_secret":admin_secret, "native":client, "homeserver_secret":shared})
+    save("probe/client.json", {"native":client})
     save("synapse/synapse.json", {"server_name":site, "public_baseurl":f"https://matrix.{site}/",
         "pid_file":"/data/homeserver.pid","report_stats":False,"signing_key_path":"/data/server.signing.key",
         "media_store_path":"/data/media","macaroon_secret_key":secret(),"form_secret":secret(),
@@ -96,14 +97,12 @@ def create(stage):
         "secrets":{"encryption":secret(),"keys":[{"kid":"local","key_file":"/config/rsa.pem"}]},
         "passwords":{"enabled":False},"account":{"password_registration_enabled":False},
         **({"experimental":{"access_token_ttl":60}} if args.feasibility else {}),
-        "policy":{"data":{"admin_clients":[admin]}},
-        "clients":[{"client_id":admin,"client_auth_method":"client_secret_basic","client_secret":admin_secret},
-                   {"client_id":client,"client_auth_method":"none","redirect_uris":["http://127.0.0.1:8877/cb"]}],
+        "clients":[{"client_id":client,"client_auth_method":"none","redirect_uris":["http://127.0.0.1:8877/cb"]}],
         "upstream_oauth2":{"providers":[{"id":provider,"issuer":f"https://op.{site}",
             "client_id":"mas","client_secret":broker_secret,"token_endpoint_auth_method":"client_secret_basic",
             "scope":"openid profile","pkce_method":"always","on_backchannel_logout":"logout_all",
             "claims_imports":{"skip_confirmation":True,"localpart":{"action":"require","template":"{{ user.sub }}","on_conflict":"fail"},
-                              "displayname":{"action":"force","template":"{{ user.preferred_username }}"},"email":{"action":"ignore"}}}]}})
+                              "displayname":{"action":"force","template":"{{ user.preferred_username or user.sub }}"},"email":{"action":"ignore"}}}]}})
     blocks = []
     for host, upstream in [("mas","mas:8080"), ("matrix","synapse:8008"), ("op","op:8090")]:
         logout_route = ""
@@ -123,6 +122,34 @@ def create(stage):
         }}""")
     save("tls/nginx.conf", "events {} http { access_log off; " + "\n".join(blocks) + " }")
 
+def prepare(stage):
+    private = stage/"provider"
+    private.mkdir()
+    def save(path, value):
+        path.write_text(value if isinstance(value,str) else json.dumps(value))
+        path.chmod(0o444)
+    save(private/"db-password",secrets.token_hex(32))
+    save(stage/"pg/provider-password",(private/"db-password").read_text())
+    save(private/"operator-credential",secrets.token_hex(32))
+    save(private/"trusted-issuers.json",[])
+    mas_path = stage/"mas/mas.json"
+    config = json.loads(mas_path.read_text())
+    upstream = config["upstream_oauth2"]["providers"][0]
+    config["clients"][0]["redirect_uris"]=[f"https://mas.{site}/native/callback"]
+    upstream.update(id_token_signed_response_alg="RS256")
+    mas_path.write_text(json.dumps(config))
+    registration=dict(client_id="mas", authorization_code=True,subject_type="pairwise",
+        algorithm="RS256",token_endpoint_auth_method="client_secret_basic",
+        redirect_uris=[f"https://mas.{site}/upstream/callback/{provider}"],
+        backchannel_logout_uri=f"https://mas.{site}/upstream/backchannel-logout/{provider}")
+    (stage/"broker.json").write_text(json.dumps({"registration":registration,"client_secret":upstream["client_secret"]}))
+    doc={"m.homeserver":{"base_url":f"https://matrix.{site}"},"test.siwk.did_login":{
+        "base_url":f"https://op.{site}", "mode":"oidc","client_id":"mas"}}
+    (stage/"tls/matrix-client.json").write_text(json.dumps(doc))
+    path=stage/"tls/nginx.conf"
+    marker=f"server_name matrix.{site};"
+    path.write_text(path.read_text().replace(marker,marker+"\n          location = /.well-known/matrix/client { default_type application/json; alias /config/matrix-client.json; }"))
+
 if args.action in ("up","prepare","image"):
     if not state.exists():
         os.umask(0o077)
@@ -130,7 +157,7 @@ if args.action in ("up","prepare","image"):
         temp = Path(tempfile.mkdtemp(prefix=state.name+"-", dir=state.parent))
         try:
             create(temp)
-            if not args.feasibility:prepare(temp,site,admin)
+            if not args.feasibility:prepare(temp)
             temp.rename(state)
         finally:
             if temp.exists():
@@ -159,12 +186,22 @@ if args.action in ("up","prepare","image"):
         if args.action == "image":
             raise SystemExit(0)
         run(*compose,"up","-d","--no-build","--wait","--wait-timeout","120")
-        exists=subprocess.run(compose+["exec","-T","op","test","-s","/var/lib/did-login/synapse-operator"],env=env)
-        if exists.returncode:
-            run(*compose,"exec","-T","op","/usr/local/bin/did-chat-login","bootstrap-local-operator")
-        print("Full personal-session provider ready at "+env["PROVIDER_IMAGE"])
+        payload=dict(credential=(state/"provider/operator-credential").read_text(),service=json.loads((state/"broker.json").read_text()))
+        run(*compose,"run","--rm","-T","--no-deps","--entrypoint","python","probe","/probes/broker.py",input=json.dumps(payload).encode())
+        # nginx resolves its named upstreams when loading configuration. Compose can
+        # assign a different address when it recreates the provider on a repeated up.
+        run(*compose,"exec","-T","tls","nginx","-c","/config/nginx.conf","-s","reload")
+        for _ in range(30):
+            ready = subprocess.run(compose+["run","--rm","-T","--no-deps","probe","ready"],
+                                   env=env, capture_output=True)
+            if ready.returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise SystemExit("OIDC discovery through the TLS proxy did not become ready")
+        print("Local OIDC provider initialized")
 elif args.action == "probe":
-    if args.suite in ("oidc","reset-window") and not args.feasibility:
+    if args.suite in ("oidc","reset-window","compatibility") and not args.feasibility:
         parser.error("OIDC probes require --feasibility")
     raise SystemExit(subprocess.run(compose+["run","--rm","--no-deps","probe",args.suite],env=env).returncode)
 elif args.action == "stop":

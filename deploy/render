@@ -8,15 +8,11 @@ import re
 
 here = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
-parser.add_argument("--break-glass-personal-sessions", action="store_true",
-                    help="explicitly render the complete privileged personal-session deployment")
 parser.add_argument("--output", required=True, type=Path)
 parser.add_argument("--private-settings", required=True, type=Path)
 parser.add_argument("--source-dir", required=True, type=Path)
 parser.add_argument("--local-images", action="store_true", help="locally validate with digest-pinned upstream and local provider images")
 args = parser.parse_args()
-if not args.break_glass_personal_sessions:
-    parser.error("stock MAS has not passed I1; rendering personal sessions requires --break-glass-personal-sessions")
 os.umask(0o077)
 
 def setting(name):
@@ -67,12 +63,32 @@ def read(name):
     return json.loads((private/name).read_text())
 synapse = read("synapse/synapse.json")
 mas = read("mas/mas.json")
-integration = read("provider/integration.json")
-if (synapse["server_name"] != site or mas["matrix"]["homeserver"] != site or integration["server_name"] != site
-    or integration["profile"] != "personal_sessions" or integration["discovery_namespace"] != namespace):
-    parser.error("private settings do not match the selected server, discovery namespace and profile")
-if mas.get("upstream_oauth2",{}).get("providers") or mas.get("passwords",{}).get("enabled") is not False:
-    parser.error("MAS settings differ from the selected personal-session profile")
+upstreams = mas.get("upstream_oauth2",{}).get("providers",[])
+if len(upstreams)!=1 or mas.get("passwords",{}).get("enabled") is not False:
+    parser.error("stock MAS requires one upstream and disabled passwords")
+upstream = upstreams[0]
+issuer = f"https://op.{site}"
+mas_url = f"https://mas.{site}"
+public_clients = mas.get("clients",[])
+claims = upstream.get("claims_imports", {})
+localpart = claims.get("localpart", {})
+if (mas.get("account", {}).get("password_registration_enabled") is not False
+    or synapse.get("enable_registration") is not False or synapse.get("password_config", {}).get("enabled") is not False
+    or claims.get("skip_confirmation") is not True
+    or localpart.get("action") != "require" or localpart.get("template") != "{{ user.sub }}"
+    or localpart.get("on_conflict") != "fail"
+    or upstream.get("id_token_signed_response_alg") != "RS256"):
+    parser.error("stock configuration requires delegated authentication and verbatim, collision-safe subject import")
+if (synapse["server_name"] != site or mas["matrix"]["homeserver"] != site
+    or upstream.get("issuer")!=issuer or not upstream.get("client_id")
+    or upstream.get("token_endpoint_auth_method")!="client_secret_basic"
+    or not upstream.get("client_secret") or upstream.get("pkce_method")!="always"
+    or upstream.get("on_backchannel_logout")!="logout_all"
+    or not any(c.get("client_id")=="01J00000000000000000000003" and c.get("client_auth_method")=="none"
+               and c.get("redirect_uris")==[mas_url+"/native/callback"] for c in public_clients)):
+    parser.error("invalid stock OIDC registration or server name")
+if any(r.get("undocumented_oauth2_access") for l in mas["http"]["listeners"] for r in l["resources"]):
+    parser.error("the undocumented GraphQL bearer listener is restricted to the I1 fixture")
 synapse["federation_domain_whitelist"] = members
 synapse["retention"] = {"enabled": True,"default_policy":{"max_lifetime":retention}}
 if os.environ.get("PURGE_INTERVAL"):
@@ -84,7 +100,7 @@ synapse["public_baseurl"] = f"https://matrix.{site}/"
 (output/"synapse/synapse.json").write_text(json.dumps(synapse))
 proxy = output/"proxy"
 (proxy/"server.json").write_text(json.dumps({"m.server":f"matrix.{site}:443"}))
-(proxy/"client.json").write_text(json.dumps({"m.homeserver":{"base_url":f"https://matrix.{site}"},namespace+".did_login":{"base_url":f"https://op.{site}","mode":"personal_sessions"}}))
+(proxy/"client.json").write_text(json.dumps({"m.homeserver":{"base_url":f"https://matrix.{site}"},namespace+".did_login":{"base_url":f"https://op.{site}","mode":"oidc","client_id":upstream["client_id"]}}))
 tls = "listen 443 ssl; ssl_certificate /run/tls/cert.pem; ssl_certificate_key /run/tls/key.pem;"
 def route(location,content):
     return f"location {location} {{ {content} }}"
@@ -102,4 +118,4 @@ hosts = [
 if any(re.search("[\\n\\r'$]",v) for v in env.values()):
     parser.error("unsupported character in Compose settings")
 (output/"compose.env").write_text("".join(k+"='"+v+"'\n" for k,v in env.items()))
-print("Rendered the personal-session bundle for "+site)
+print("Rendered the stock OIDC development bundle for "+site)

@@ -12,7 +12,7 @@ import time
 instance = "p3-" + secrets.token_hex(4)
 site = instance + ".siwk.test"
 root = Path(".").resolve()
-private = root / ".local" / ("personal-" + instance)
+private = root / ".local" / ("oidc-" + instance)
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     port = str(sock.getsockname()[1])
@@ -30,9 +30,6 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
     compose = ["docker","compose","-p","didchat-"+instance,"--env-file",str(output/"compose.env"),"-f","deploy/compose.yaml"]
     render = ["deploy/render","--private-settings",private,"--output",output,"--source-dir",source,"--local-images"]
     try:
-        refused = subprocess.run(render, env=env, capture_output=True)
-        assert refused.returncode and b"requires --break-glass-personal-sessions" in refused.stderr
-        render.append("--break-glass-personal-sessions")
         run(["deploy/local/stack","image"])
         env["DID_LOGIN_IMAGE"] = (private/"image-pin").read_text()
         cache = os.environ.get("DID_CHAT_SOURCE_CACHE")
@@ -51,10 +48,16 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         assert settings["federation_domain_whitelist"]==["member.siwk.test"]
         run(["openssl","genpkey","-algorithm","ED25519","-out",work/"issuer.pem"])
         pem=run(["openssl","pkey","-in",work/"issuer.pem","-pubout"],capture_output=True,text=True).stdout
-        (private/"provider/trusted-issuers.json").write_text(json.dumps([dict(issuer="disposable",kid="test",alg="EdDSA",limit=5,public_pem=pem)]))
+        trust = private/"provider/trusted-issuers.json"
+        trust.chmod(0o644)
+        trust.write_text(json.dumps([dict(issuer="disposable",kid="test",alg="EdDSA",limit=5,public_pem=pem)]))
+        trust.chmod(0o444)
         run(compose+["up","-d","--wait","--wait-timeout","120"])
-        run(compose+["exec","-T","op","did-chat-login","bootstrap-local-operator"])
+        payload=dict(credential=(private/"provider/operator-credential").read_text(),service=json.loads((private/"broker.json").read_text()))
+        script=(root/"deploy/local/broker.py").read_text()
+        run(compose+["exec","-T","synapse","python","-c",script],input=json.dumps(payload).encode())
         assert query("SELECT datcollate || '/' || datctype FROM pg_database WHERE datname='synapse'")=="C/C"
+        run(["cargo","test","--no-run","--locked","-p","did-chat-core","--test","matrix"])
         run(["node","checks/P3/lifecycle.mjs",site,port,private,work])
         data=json.loads((work/"measurement.json").read_text())
         # IDs below are server-generated. Pass SQL literals with standard quoting.

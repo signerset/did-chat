@@ -1,4 +1,19 @@
-# Matrix personal-session integration
+# Matrix integration evidence
+
+## Stock MAS with the real provider, 2026-11-30
+
+`scripts/check stack --phase I2` built the sibling provider release image, used a private PostgreSQL database for each service and exercised the pinned MAS and Synapse over local TLS. MAS authenticated to did-login with `client_secret_basic`. The public native client used authorization code with S256 PKCE and an HTTPS fragment callback.
+
+| Case | Observation |
+|---|---|
+| I2-04, I2-10–11, I2-19 | Trusted discovery, a digest-addressed generic provider, headless signed login, SDK sync and the stock-only bundle worked. P1 also rejected unrelated discovery modes. The source revision pin awaits the maintainer. |
+| I2-12, I2-14 | Two enrolled keys reached one Matrix user with distinct devices. On delivered logout the removed signup key lost refresh and fresh sign-in, and could not register the account again. The replacement kept its device keys and synced. The real account-lock check requires denial of both remaining enrolled devices and the separately activated approval-mode account. |
+| I2-13 | A pending signup received `account_pending` instead of a Matrix session. The same signer synced after the operator activated the account. After locking, refresh and fresh authentication failed. |
+| I2-15–16 | The provider rejected a change of redirect host or subject type (409), and a registration missing its logout URI (400). After deleting, re-registering and reapplying MAS’s original registration, another enrolled device signed in to the original 64-character lowercase-hex Matrix localpart. |
+| I2-17 | The independent did-root-auth P7 TLS test refused both a mismatched client ID and a foreign issuer. P1 repeats the checks through the native core. |
+| I2-18, I2-20 | Blocked for production by I1-23 and I1-19 respectively. The application returns `ResetUnavailable` locally. Successful rejection of an application reset does not meet server-side reset acceptance. |
+
+## Retired administrative prototype (2026-11-24)
 
 Local validation used unmodified MAS 1.28.0 and Synapse 1.165.0 with PostgreSQL 17.7 and the PostgreSQL-backed did-login. The local build imports the sibling repository's did-login and integration-conformance crates at exact version 0.1.0 and starts the built image by its local manifest digest. Each generated deployment records that digest in its private instance directory. The admin client uses an ES256 assertion to obtain a MAS admin token. MAS has only the client’s public JWK. The separate Synapse admin bearer stays in the provider’s private volume.
 
@@ -9,4 +24,4 @@ Local validation used unmodified MAS 1.28.0 and Synapse 1.165.0 with PostgreSQL 
 | Native P-256 client | The sibling did-login-client obtained an actual Matrix personal session through trusted local TLS and a platform-style DER signer. |
 | `checks/I2/profile.mjs` | The homeserver advertised the complete fallback at its trusted base URL. A different key and wrong signed request type could not authorize reset. Two enrolled keys reached one Matrix user. After removal, the original key and retained personal credential failed, and the replacement device remained. After the ten-minute Synapse allowance expired, uploading another master key again required approval (HTTP 401). |
 
-The reproducible command is `scripts/check stack --phase I2`. It creates its own instance, checks that the MAS client key and provider private volume are isolated, refuses an incompatible mode, invokes the common contract, waits through Synapse’s real reset window and cleans up the instance. Ordinary MAS refresh and the preferred-profile test cases are inapplicable to the profile chosen by I1. Its lock behavior requires the provider to refuse approval-mode signup at startup.
+The command at that revision was `scripts/check stack --phase I2`. It creates its own instance, checks that the MAS client key and provider private volume are isolated, refuses an incompatible mode, invokes the common contract, waits through Synapse’s real reset window and cleans up the instance. Ordinary MAS refresh and the preferred-profile test cases are inapplicable to the profile chosen by I1. Its lock behavior requires the provider to refuse approval-mode signup at startup.

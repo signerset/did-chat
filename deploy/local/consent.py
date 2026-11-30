@@ -60,15 +60,15 @@ class Consent(HTMLParser):
             self.in_form = self.approval = False
 
 
-def approval(html, page, mas, grant, state):
+def approval(html, page, mas, grant, state, callback=CALLBACK):
     if page != mas + "/consent/" + grant or not re.fullmatch(ULID, grant):
         raise ValueError("consent belongs to a different grant")
     form = Consent()
     form.feed(html)
     form.close()
     if form.in_form or form.forms != 1 or form.buttons != 1 or len(form.tokens) != 1 or not form.tokens[0]:
-        raise ValueError("unrecognized MAS consent form")
-    callbacks = [urlsplit(link) for link in form.links if link.split("?")[0] == CALLBACK]
+        raise ValueError(f"unrecognized MAS consent form (forms={form.forms}, submit={form.buttons}, csrf_fields={len(form.tokens)})")
+    callbacks = [urlsplit(link) for link in form.links if link.split("?")[0] == callback]
     if len(callbacks) != 1 or callbacks[0].fragment or parse_qs(
             callbacks[0].query, keep_blank_values=True) != {"error": ["access_denied"], "state": [state]}:
         raise ValueError("consent callback does not match the pending login")

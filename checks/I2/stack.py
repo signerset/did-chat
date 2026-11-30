@@ -1,58 +1,86 @@
-"""Exercise the digest-pinned full fallback using disposable user, device and service state."""
-from concurrent.futures import ThreadPoolExecutor
+"""Exercise real did-login, broker login, enrollment continuity and scoped logout."""
+from pathlib import Path
 import json
 import os
-from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import subprocess
-import time
+import tempfile
 
-instance="ci-"+secrets.token_hex(5)
-site=instance+".siwk.test"
-state=Path(".local/personal-"+instance).resolve()
-project="didchat-personal-"+instance
-with socket.socket() as sock:
-    sock.bind(("127.0.0.1",0))
-    port=str(sock.getsockname()[1])
-env=dict(os.environ,DID_CHAT_STACK_INSTANCE=instance,DID_CHAT_STACK_PORT=port)
-def run(args,**kwargs):
-    return subprocess.run(args,env=env,check=True,**kwargs)
-def profile():
-    run(["node","checks/I2/profile.mjs",site,port,state/"mas/ca.pem"])
-def conformance():
-    run(["docker","exec",project+"-op-1","/usr/local/bin/matrix-conformance"])
+instance="i2-"+secrets.token_hex(5)
+state=Path(".local/oidc-"+instance).resolve()
+with socket.socket() as socket_:
+    socket_.bind(("127.0.0.1",0))
+    port=str(socket_.getsockname()[1])
+env=dict(os.environ,DID_CHAT_STACK_INSTANCE=instance,DID_CHAT_STACK_PORT=port,CHAT_TEST_SITE=instance+".siwk.test",
+         CHAT_TEST_PORT=port,CHAT_TEST_CA=str(state/"mas/ca.pem"),RUST_MIN_STACK="8388608")
+def run(*cmd):
+    subprocess.run(cmd,env=env,check=True)
+def test(name):
+    run("cargo", "test", "--locked", "-p", "did-chat-core", "--test", "matrix",
+        "--", "--ignored", "--exact", name, "--nocapture")
+
+
+def operator(operation, expected=200, **fields):
+    # Only did-login's own operator is used, over the isolated Compose network.
+    script = """import json, sys
+from urllib.error import HTTPError
+from broker import operator
 try:
-    run(["deploy/local/stack","up"])
-    pin=(state/"image-pin").read_text()
-    info=json.loads(subprocess.check_output(["docker","inspect",project+"-op-1"]))[0]
-    assert info["Config"]["Image"]==pin and "@sha256:" in pin
-    key=(state/"provider/mas-client.pem").read_bytes()
-    operator_volume=next(m["Name"] for m in info["Mounts"] if m["Destination"]=="/var/lib/did-login")
-    for service in ["op","synapse","mas","tls","postgres"]:
-        container=project+"-"+service+"-1"
-        details=json.loads(subprocess.check_output(["docker","inspect",container]))[0]
-        binds=[Path(m["Source"].removeprefix("/host_mnt")) for m in details["Mounts"] if m["Type"]=="bind"]
-        assert any((state/"provider/mas-client.pem").is_relative_to(source) for source in binds)==(service=="op")
-        assert any(m.get("Name")==operator_volume for m in details["Mounts"])==(service=="op")
-        assert key not in json.dumps(details).encode()
-        logs=subprocess.check_output(["docker","logs",container],stderr=subprocess.STDOUT)
-        assert key not in logs
-    config=json.loads((state/"provider/integration.json").read_text())
-    for mode in ["oidc","reset_only"]:
-        refusal=subprocess.run(["docker","exec","-i","-e","DID_CHAT_INTEGRATION_CONFIG=/dev/stdin",project+"-op-1","/usr/local/bin/did-chat-login"],
-            input=json.dumps(dict(config,profile=mode)).encode(),capture_output=True)
-        assert refusal.returncode and b"personal_sessions" in refusal.stderr
-    refusal=subprocess.run(["docker","exec","-e","DID_LOGIN_SIGNUP_MODES=approval",project+"-op-1","/usr/local/bin/did-chat-login"],capture_output=True)
-    assert refusal.returncode and b"approval needs an integration" in refusal.stderr
-    print("I2-05/10/19 operator credential isolation, immutable local image and profile enforcement passed",flush=True)
-    # The reset deadline is a real ten-minute Synapse interval. During it the provider
-    # may restart without altering Synapse's clock or the other service user's grants.
-    with ThreadPoolExecutor(max_workers=2) as threads:
-        reset=threads.submit(profile)
-        contract=threads.submit(conformance)
-        contract.result()
-        run(["node","checks/I2/crash.mjs",instance,port,state])
-        reset.result()
+    operator(**json.load(sys.stdin))
+    print(200)
+except HTTPError as exc:
+    print(exc.code)
+"""
+    credentials = (state/"provider/operator-credential").read_text()
+    command = ["docker","compose","-f","deploy/local/compose.yaml","-f","deploy/local/compose.oidc.yaml",
+               "-p","didchat-oidc-"+instance,"run","--rm","-T","--no-deps","--entrypoint","python","probe","-c",
+               "import sys; sys.path.insert(0, '/probes')\n"+script]
+    compose_env = dict(env, STATE=str(state), SITE=env["CHAT_TEST_SITE"], LOCAL_PORT=port,
+                       LOCAL_UID=str(os.getuid()), LOCAL_GID=str(os.getgid()), PROVIDER_IMAGE="didchat-provider:"+instance)
+    out = subprocess.check_output(command, env=compose_env, text=True,
+                                  input=json.dumps(dict(credential=credentials,operation=operation,**fields)))
+    assert out.strip() == str(expected), (operation,out)
+
+
+try:
+    run("deploy/local/stack","up")
+    run("deploy/local/stack","probe")
+    container = json.loads(subprocess.check_output(
+        ["docker","inspect","didchat-oidc-"+instance+"-op-1"]))[0]
+    mounted = {mount["Destination"] for mount in container["Mounts"]}
+    assert mounted == {"/run/provider/db-password","/run/provider/trusted-issuers.json",
+                       "/run/provider/operator-credential","/run/chat-ca.pem","/var/lib/did-login"}
+    assert container["Path"] == "/usr/local/bin/did-login"
+    assert (state/"image-pin").read_text().startswith("didchat-provider@sha256:")
+    with tempfile.TemporaryDirectory(dir=state) as work:
+        env["CHAT_TEST_STORE"]=work
+        test("provider_matrix_lifecycle")
+        broker=json.loads((state/"broker.json").read_text())
+        reg=broker["registration"]
+        changed=dict(reg, redirect_uris=["https://other.siwk.test/callback"])
+        operator("change_service",409, registration=changed)
+        operator("change_service",409, registration=dict(reg, subject_type="public"))
+        missing=dict(reg,client_id="incomplete")
+        del missing["backchannel_logout_uri"]
+        operator("register_service",400, registration=missing)
+        operator("remove_service",client_id=reg["client_id"])
+        operator("register_service",**broker)
+        env["SIGNUP_MODES"]="approval"
+        run("deploy/local/stack","up")
+        test("relink_after_registration")
+        env["CHAT_TEST_STATE"]="pending"
+        test("approval_and_lock")
+        account=(Path(work)/"pending-account").read_text()
+        for state_name in ("active","locked"):
+            operator("set_state",account_id=account,state=state_name)
+            if state_name == "locked":
+                with sqlite3.connect(Path(work)/"replacement/core.sqlite") as db:
+                    enrolled = db.execute("SELECT account FROM oauth_session").fetchone()[0]
+                operator("set_state",account_id=enrolled,state="locked")
+            env["CHAT_TEST_STATE"]=state_name
+            test("approval_and_lock")
 finally:
-    run(["deploy/local/stack","clean"])
+    run("deploy/local/stack","clean")
+print("Stock I2 local checks passed. Production I2-18 and I2-20 remain blocked by I1-23 and I1-19.")

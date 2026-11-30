@@ -10,11 +10,13 @@ import secrets
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.asymmetric import ec, padding
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 cfg = json.loads(Path("/config/provider.json").read_text())
 issuer = cfg["issuer"]
 key = serialization.load_pem_private_key(Path("/config/rsa.pem").read_bytes(), None)
+ec_key = ec.generate_private_key(ec.SECP256R1())
 codes = {}
 
 def b64(data):
@@ -23,9 +25,21 @@ def b64(data):
 def segment(obj):
     return b64(json.dumps(obj,separators=(",",":")).encode())
 
-def jwt(claims):
-    data = segment({"alg":"RS256","kid":"fixture","typ":"JWT"}) + "." + segment(claims)
-    return data + "." + b64(key.sign(data.encode(), padding.PKCS1v15(), hashes.SHA256()))
+def jwt(claims, enrollment):
+    case = {"i1wrongaudience":"wrong-audience", "i1expired":"expired", "i1unknownkid":"unknown-kid"}.get(enrollment)
+    if case == "wrong-audience":
+        claims["aud"] = "different-client"
+    elif case == "expired":
+        claims.update(iat=claims["iat"]-3600, exp=claims["iat"]-1800)
+    alg = cfg.get("algorithm", "RS256")
+    kid = "unpublished" if case == "unknown-kid" else ("fixture" if alg == "RS256" else "fixture-ec")
+    data = segment({"alg":alg,"kid":kid,"typ":"JWT"}) + "." + segment(claims)
+    if alg == "ES256":
+        r, s = decode_dss_signature(ec_key.sign(data.encode(), ec.ECDSA(hashes.SHA256())))
+        signature = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    else:
+        signature = key.sign(data.encode(), padding.PKCS1v15(), hashes.SHA256())
+    return data + "." + b64(signature)
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -45,12 +59,14 @@ class Handler(BaseHTTPRequestHandler):
         if path.path == "/.well-known/openid-configuration":
             self.reply({"issuer":issuer,"authorization_endpoint":issuer+"/authorize","token_endpoint":issuer+"/token",
                 "jwks_uri":issuer+"/jwks","response_types_supported":["code"],"subject_types_supported":["pairwise"],
-                "id_token_signing_alg_values_supported":["RS256"],"token_endpoint_auth_methods_supported":["client_secret_basic"],
+                "id_token_signing_alg_values_supported":["RS256","ES256"],"token_endpoint_auth_methods_supported":["client_secret_basic"],
                 "code_challenge_methods_supported":["S256"],"scopes_supported":["openid","profile"]})
         elif path.path == "/jwks":
             numbers=key.public_key().public_numbers()
             enc=lambda v:b64(v.to_bytes((v.bit_length()+7)//8,"big"))
-            self.reply({"keys":[{"alg":"RS256","kty":"RSA","use":"sig","kid":"fixture","e":enc(numbers.e),"n":enc(numbers.n)}]})
+            point=ec_key.public_key().public_numbers()
+            self.reply({"keys":[{"alg":"ES256","kty":"EC","crv":"P-256","kid":"fixture-ec","use":"sig",
+                      "x":b64(point.x.to_bytes(32,"big")),"y":b64(point.y.to_bytes(32,"big"))},{"alg":"RS256","kty":"RSA","use":"sig","kid":"fixture","e":enc(numbers.e),"n":enc(numbers.n)}]})
         elif path.path == "/authorize":
             q=parse_qs(path.query)
             if any(q.get(k)!=[v] for k,v in {"response_type":"code","client_id":cfg["client_id"],
@@ -83,6 +99,6 @@ class Handler(BaseHTTPRequestHandler):
                 "iat":now,"exp":now+120,"auth_time":now,"sid":enrollment,"preferred_username":"Example"}
         if "nonce" in q:
             claims["nonce"]=q["nonce"][0]
-        self.reply({"id_token":jwt(claims),"access_token":secrets.token_urlsafe(32),"expires_in":120,"token_type":"Bearer"})
+        self.reply({"id_token":jwt(claims,enrollment),"access_token":secrets.token_urlsafe(32),"expires_in":120,"token_type":"Bearer"})
 
 HTTPServer(("0.0.0.0",8090),Handler).serve_forever()

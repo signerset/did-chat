@@ -33,7 +33,7 @@ def ok(response):
     return response.json()
 
 
-def exercise(site, native, device_keys, *, expiry_only=False):
+def exercise(site, native, device_keys, *, expiry_only=False, compatibility=None):
     require(re.fullmatch(r"[a-z0-9-]+\.siwk\.test", site), "requires disposable local stack")
     mas = "https://mas." + site
     op = "https://op." + site
@@ -42,6 +42,9 @@ def exercise(site, native, device_keys, *, expiry_only=False):
     token_url = mas + "/oauth2/token"
     account = secrets.token_hex(16)
     failures = []
+    callback = compatibility.get("callback", CALLBACK) if compatibility else CALLBACK
+    if compatibility:
+        account = compatibility["account"]
 
     def verdict(label, passed, detail):
         print(f"{label} {'PASS' if passed else 'FAIL'} {detail}", flush=True)
@@ -52,7 +55,7 @@ def exercise(site, native, device_keys, *, expiry_only=False):
         scope = "urn:mas:graphql:*" if reset else "urn:matrix:client:api:* urn:matrix:client:device:" + device
         verifier = secrets.token_urlsafe(48)
         state = secrets.token_urlsafe(32)
-        params = dict(client_id=native, redirect_uri=CALLBACK, scope="openid " + scope, state=state,
+        params = dict(client_id=native, redirect_uri=callback, scope="openid " + scope, state=state,
                       response_type="code", code_challenge_method="S256",
                       code_challenge=encoded(hashlib.sha256(verifier.encode()).digest()))
         if reset and not retained_cookie:
@@ -63,7 +66,7 @@ def exercise(site, native, device_keys, *, expiry_only=False):
         grant = None
         for _ in range(18):
             target = urlsplit(url)
-            if target._replace(query="", fragment="").geturl() == CALLBACK:
+            if target._replace(query="", fragment="").geturl() == callback:
                 q = parse_qs(target.query, keep_blank_values=True)
                 require(submitted and not target.fragment and q.get("state") == [state]
                         and len(q.get("code", [])) == 1 and q["code"][0]
@@ -71,7 +74,7 @@ def exercise(site, native, device_keys, *, expiry_only=False):
                         and q.get("iss", [mas + "/"]) == [mas + "/"], "unexpected callback")
                 tokens = ok(requests.post(token_url, timeout=10, allow_redirects=False, data={
                     "grant_type":"authorization_code","code":q["code"][0],"client_id":native,
-                    "redirect_uri":CALLBACK,"code_verifier":verifier}))
+                    "redirect_uri":callback,"code_verifier":verifier}))
                 require(set(tokens.get("scope", params["scope"]).split()) == set(params["scope"].split()),
                         "unexpected granted permissions")
                 return tokens
@@ -81,15 +84,20 @@ def exercise(site, native, device_keys, *, expiry_only=False):
                 require(target.path == "/authorize" and not proof, "unexpected provider step")
                 proof = True
             expected = mas + "/consent/" + (grant or "")
+            if compatibility and compatibility.get("no_cookies"):
+                jar.cookies.clear()
             response = jar.get(url, timeout=10, allow_redirects=False,
                                headers={"X-I1-Enrollment":sid,"X-I1-Account":account} if origin == op else {})
+            if compatibility and compatibility["reject"] and origin == mas and proof and not submitted:
+                if response.status_code >= 400 or (response.status_code == 200 and url != expected):
+                    raise InteractivePage(f"MAS refused at {target.path.split('/')[1]} HTTP {response.status_code}")
             if response.status_code == 403 and origin == op:
                 raise PermissionError("upstream identity removed")
             if response.status_code == 200:
                 if origin == mas and target.path == "/login":
                     raise InteractivePage("MAS returned its login page")
                 require(url == expected and not submitted and (proof or retained_cookie), f"unexpected page under /{target.path.split('/')[1]}")
-                fields = approval(response.text, url, mas, grant, state)
+                fields = approval(response.text, url, mas, grant, state, callback)
                 response = jar.post(expected, timeout=10, allow_redirects=False, data=fields)
                 submitted = True
             require(response.status_code in (302,303,307), f"unexpected {target.path.split('/')[1]} HTTP {response.status_code}")
@@ -128,6 +136,39 @@ def exercise(site, native, device_keys, *, expiry_only=False):
                                  data={"logout_token":segments + "." + encoded(signature)}, timeout=10, allow_redirects=False,
                                  headers={"X-I1-Delivery":"withhold"} if withheld else {})
         require(response.status_code == (503 if withheld else 200), f"logout HTTP {response.status_code}")
+
+    if compatibility:
+        device = "I1" + secrets.token_hex(8).upper()
+        try:
+            enrollment = {"wrong-audience":"i1wrongaudience", "expired":"i1expired",
+                          "unknown-kid":"i1unknownkid"}.get(compatibility["vector"], secrets.token_hex(12))
+            tokens = login(requests.Session(), enrollment, device)
+        except InteractivePage as exc:
+            require(compatibility["reject"], str(exc))
+            print("Stock OIDC compatibility:", compatibility["case"], str(exc), flush=True)
+            return
+        require(not compatibility["reject"], "MAS issued a token for a negative case")
+        ident = ok(matrix("GET", "/account/whoami", tokens))
+        expected = "@" + hashlib.sha256(account.encode()).hexdigest() + ":" + site
+        require(ident["user_id"] == expected and ident["device_id"] == device, "unstable user/device")
+        profile = ok(matrix("GET", "/profile/"+expected+"/displayname", tokens))
+        require(profile["displayname"] == "Example", "unexpected imported display name")
+        rotated = ok(refresh(tokens))
+        require(rotated["access_token"] != tokens["access_token"]
+                and rotated["refresh_token"] != tokens["refresh_token"], "expected MAS token rotation")
+        require(ok(matrix("GET", "/account/whoami", rotated)) == ident, "refresh changed identity")
+        tokens = rotated
+        if compatibility.get("reauth"):
+            keys = device_keys(expected, device)
+            ok(matrix("POST","/keys/upload",tokens,json={"device_keys":keys}))
+            another = login(requests.Session(), secrets.token_hex(12), device)
+            require(ok(matrix("GET", "/account/whoami", another)) == ident, "device changed on sign-in")
+            found = ok(matrix("POST","/keys/query",another,json={"device_keys":{expected:[device]}}))
+            require(found["device_keys"][expected][device]["keys"] == keys["keys"], "fresh sign-in lost keys")
+            devices = ok(matrix("GET", "/devices", another))["devices"]
+            require([item["device_id"] for item in devices] == [device], "fresh sign-in added another device")
+        print("Stock OIDC compatibility:", compatibility["case"], "signed in with the expected user and device", flush=True)
+        return
 
     jars = [requests.Session() for _ in range(2)]
     a, b = [secrets.token_hex(16) for _ in jars]

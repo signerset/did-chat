@@ -10,6 +10,10 @@ uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ChatError {
+    #[error("unexpected sign-in page")]
+    UnexpectedPage,
+    #[error("cross-signing reset unavailable")]
+    ResetUnavailable,
     #[error("invalid native argument")]
     InvalidArgument,
     #[error("platform signer failed")]
@@ -27,6 +31,8 @@ impl From<did_chat_core::Error> for ChatError {
     fn from(value: did_chat_core::Error) -> Self {
         use did_chat_core::Error;
         match value {
+            Error::ResetUnavailable => Self::ResetUnavailable,
+            Error::UnexpectedPage => Self::UnexpectedPage,
             Error::VerifiedUserChangedIdentity => Self::ChangedIdentity,
             Error::SignIn(reason) => Self::SignIn {
                 reason: reason.to_string(),

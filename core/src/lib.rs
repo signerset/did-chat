@@ -1,10 +1,8 @@
 //! Matrix client with SIWK sign-in and a per-account, per-device SDK store.
-use did_login_client::{
-    DeviceClient, IntegrationSession, SessionStore, Signer, StoredSession, Transport,
-};
+use did_login_client::{DeviceClient, Signer, Transport};
 use matrix_sdk::{
     Client, SessionMeta, SessionTokens,
-    authentication::matrix::MatrixSession,
+    authentication::oauth::{ClientId, OAuthSession, UserSession},
     config::SyncSettings,
     encryption::EncryptionSettings,
     ruma::{
@@ -20,8 +18,8 @@ use matrix_sdk::{
     },
 };
 use matrix_sdk_crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
-use rusqlite::{Connection, params};
-use serde_json::{Value, json};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
 use std::os::unix::fs::DirBuilderExt;
 use std::{
     fs,
@@ -32,10 +30,20 @@ use std::{
 use tokio::sync::{Mutex, broadcast};
 use url::Url;
 
+mod consent;
+mod oauth;
 mod verification;
 pub use verification::{TrustState, VerificationAction, VerificationStatus};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("unexpected service consent page")]
+    UnexpectedPage,
+    #[error("cross-signing reset unavailable")]
+    ResetUnavailable,
+    #[error("MAS token request failed")]
+    Token,
+    #[error("service transport failed")]
+    Transport(#[from] reqwest::Error),
     #[error("sign-in failed: {0}")]
     SignIn(#[from] did_login_client::Error),
     #[error("invalid or changed trusted discovery")]
@@ -77,7 +85,8 @@ pub struct Login {
     homeserver: Url,
     http: reqwest::Client,
     directory: PathBuf,
-    store: SessionStore,
+    mas: oauth::Mas,
+    upstream: String,
     settings: TrustSettings,
 }
 fn secure(raw: &str) -> Result<Url> {
@@ -130,55 +139,92 @@ impl Login {
                 .ok_or(Error::Discovery)?,
         )?;
         let extension = &doc[format!("{namespace}.did_login")];
-        if extension["mode"] != "personal_sessions" || extension.get("client_id").is_some() {
+        if extension["mode"] != "oidc" {
             return Err(Error::Profile);
         }
+        let upstream = extension["client_id"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or(Error::Profile)?
+            .to_owned();
         let base = secure(extension["base_url"].as_str().ok_or(Error::Discovery)?)?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&directory)
             .map_err(|_| Error::Storage)?;
+        // The retired prototype associated a different server session with these Matrix keys.
+        if directory
+            .join("sign-in.sqlite")
+            .try_exists()
+            .map_err(|_| Error::Storage)?
+        {
+            return Err(Error::Profile);
+        }
         let db = account_store(&directory)?;
-        let previous: Option<(String, String)> =
+        let previous: Option<(String, String, String)> =
             rusqlite::OptionalExtension::optional(db.query_row(
-                "SELECT home,base FROM trusted_account WHERE singleton=1",
+                "SELECT home,base,did FROM trusted_account WHERE singleton=1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             ))
             .map_err(|_| Error::Storage)?;
-        if previous.is_some_and(|(home, provider)| {
-            home != homeserver.as_str() || provider != base.as_str()
+        let device = DeviceClient::discover(base.as_str(), signer, transport).await?;
+        if previous.is_some_and(|(home, provider, did)| {
+            home != homeserver.as_str() || provider != base.as_str() || did != device.did()
         }) {
             return Err(Error::Discovery);
         }
-        let device = DeviceClient::discover(base.as_str(), signer, transport).await?;
-        db.execute("INSERT INTO trusted_account(singleton,home,base,did) VALUES(1,?1,?2,?3) ON CONFLICT DO NOTHING",params![homeserver.as_str(),base.as_str(),device.did()]).map_err(|_|Error::Storage)?;
-        let matches: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM trusted_account WHERE home=?1 AND base=?2 AND did=?3)",
-                params![homeserver.as_str(), base.as_str(), device.did()],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::Storage)?;
-        if !matches {
-            return Err(Error::Discovery);
-        }
-        let store = SessionStore::open(directory.join("sign-in.sqlite"))?;
+        let mas = oauth::Mas::discover(&http, &homeserver).await?;
         Ok(Self {
             device,
             homeserver,
             http,
             directory,
-            store,
+            upstream,
+            mas,
             settings,
         })
     }
     pub fn did(&self) -> &str {
         self.device.did()
     }
+    fn check_account(&self, account: &str) -> Result<()> {
+        let previous: Option<(String, String, String, Option<String>)> =
+            account_store(&self.directory)?
+                .query_row(
+                    "SELECT home, base, did, account FROM trusted_account WHERE singleton=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()
+                .map_err(|_| Error::Storage)?;
+        if previous.is_some_and(|(home, base, did, bound)| {
+            home != self.homeserver.as_str()
+                || base != self.device.base_url().as_str()
+                || did != self.did()
+                || bound.as_deref().is_some_and(|old| old != account)
+        }) {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     fn bind(&self, account: &str) -> Result<()> {
-        let changed=account_store(&self.directory)?.execute("UPDATE trusted_account SET account=?1 WHERE singleton=1 AND (account IS NULL OR account=?1)",[account]).map_err(|_|Error::Storage)?;
+        let changed = account_store(&self.directory)?
+            .execute(
+                "INSERT INTO trusted_account(singleton, home, base, did, account)
+             VALUES(1, ?1, ?2, ?3, ?4) ON CONFLICT(singleton) DO UPDATE SET account=excluded.account
+             WHERE home=excluded.home AND base=excluded.base AND did=excluded.did
+               AND (account IS NULL OR account=excluded.account)",
+                params![
+                    self.homeserver.as_str(),
+                    self.device.base_url().as_str(),
+                    self.did(),
+                    account
+                ],
+            )
+            .map_err(|_| Error::Storage)?;
         if changed != 1 {
             return Err(Error::Invalid);
         }
@@ -191,33 +237,23 @@ impl Login {
         admission: Option<Value>,
     ) -> Result<Chat> {
         let account = self.did().to_owned();
-        self.bind(&account)?;
+        self.check_account(&account)?;
         let value = self.device.register(name, label, admission).await?;
         self.restore_result(account, value).await
     }
     pub async fn enroll(self, account: String, code: &str) -> Result<Chat> {
-        self.bind(&account)?;
+        self.check_account(&account)?;
         let value = self.device.enroll(&account, code).await?;
         self.restore_result(account, value).await
     }
     async fn restore_result(self, account: String, value: Value) -> Result<Chat> {
-        let session: IntegrationSession =
-            serde_json::from_value(value).map_err(|_| Error::Invalid)?;
-        if session.account_id != account
-            || session.expires_in == 0
-            || session.access_token.is_empty()
-        {
+        if value["account_id"] != account {
             return Err(Error::Invalid);
         }
-        let previous = self
-            .store
-            .read(&self.device, &account)?
-            .map(|s| s.generation);
-        self.store.seed(&self.device, &session)?;
-        Chat::open(self, account, previous).await
+        self.bind(&account)?;
+        Chat::open(self, account, None).await
     }
     pub async fn resume(self, account: String) -> Result<Chat> {
-        self.bind(&account)?;
         Chat::open(self, account, None).await
     }
 }
@@ -243,14 +279,11 @@ pub struct Chat {
 }
 impl Chat {
     async fn open(login: Login, account: String, rejected: Option<i64>) -> Result<Self> {
-        let value = login
-            .store
-            .current(&login.device, &account, rejected, 30)
-            .await?;
+        let value = login.current(&account, rejected).await?;
         let (messages, _) = broadcast::channel(256);
         let chat = Self {
-            user_id: value.session.user_id.clone(),
-            device_id: value.session.device_id.clone(),
+            user_id: value.user_id.clone(),
+            device_id: value.device_id.clone(),
             login,
             account,
             holder: format!("{}-{:016x}", std::process::id(), rand::random::<u64>()),
@@ -260,8 +293,8 @@ impl Chat {
         *chat.runtime.lock().await = Some(chat.build(value).await?);
         Ok(chat)
     }
-    async fn build(&self, value: StoredSession) -> Result<Running> {
-        let session = value.session;
+    async fn build(&self, value: oauth::Session) -> Result<Running> {
+        let session = value;
         if session.user_id != self.user_id || session.device_id != self.device_id {
             return Err(Error::Invalid);
         }
@@ -291,14 +324,17 @@ impl Chat {
             .await
             .map_err(|_| Error::Storage)?;
         client
-            .restore_session(MatrixSession {
-                meta: SessionMeta {
-                    user_id: UserId::parse(&self.user_id).map_err(|_| Error::Invalid)?,
-                    device_id: self.device_id.as_str().into(),
-                },
-                tokens: SessionTokens {
-                    access_token: session.access_token,
-                    refresh_token: None,
+            .restore_session(OAuthSession {
+                client_id: ClientId::new(oauth::NATIVE.to_owned()),
+                user: UserSession {
+                    meta: SessionMeta {
+                        user_id: UserId::parse(&self.user_id).map_err(|_| Error::Invalid)?,
+                        device_id: self.device_id.as_str().into(),
+                    },
+                    tokens: SessionTokens {
+                        access_token: session.access_token,
+                        refresh_token: Some(session.refresh_token),
+                    },
                 },
             })
             .await?;
@@ -329,7 +365,7 @@ impl Chat {
         );
         Ok(Running {
             client,
-            generation: value.generation,
+            generation: session.generation,
         })
     }
     pub fn user_id(&self) -> &str {
@@ -345,11 +381,7 @@ impl Chat {
         self.messages.subscribe()
     }
     async fn refresh(&self, rejected: Option<i64>, slot: &mut Option<Running>) -> Result<()> {
-        let v = self
-            .login
-            .store
-            .current(&self.login.device, &self.account, rejected, 30)
-            .await?;
+        let v = self.login.current(&self.account, rejected).await?;
         if slot.as_ref().is_some_and(|s| s.generation == v.generation) {
             return Ok(());
         }
@@ -369,7 +401,14 @@ impl Chat {
         self.refresh(None, &mut slot).await?;
         let client = &slot.as_ref().ok_or(Error::Invalid)?.client;
         let _guard = client.encryption().spin_lock_store(Some(30000)).await?;
-        op(client).await
+        let generation = slot.as_ref().ok_or(Error::Invalid)?.generation;
+        let result = op(client).await;
+        drop(_guard);
+        if matches!(&result,Err(Error::Matrix(e)) if matches!(e.client_api_error_kind(),Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken{..})))
+        {
+            self.refresh(Some(generation), &mut slot).await?;
+        }
+        result
     }
     pub async fn sync_once(&self, timeout_ms: u32) -> Result<String> {
         let mut slot = self.runtime.lock().await;
@@ -422,17 +461,7 @@ impl Chat {
         .await
     }
     pub async fn reset_cross_signing(&self) -> Result<()> {
-        self.login
-            .device
-            .extension(&self.account, "AllowCrossSigningResetRequest", json!({}))
-            .await?;
-        self.with_client(async |c| {
-            if c.encryption().reset_cross_signing().await?.is_some() {
-                return Err(Error::Verification);
-            }
-            Ok(())
-        })
-        .await
+        Err(Error::ResetUnavailable)
     }
     pub async fn invites(&self) -> Result<Vec<String>> {
         self.with_client(async |c| {

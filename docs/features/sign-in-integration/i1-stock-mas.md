@@ -1,12 +1,31 @@
-# Stock MAS feasibility, 2026-11-28
+# Stock MAS feasibility
 
-**Stock MAS is blocked at I1.** Stock MAS satisfied the headless consent and delivered device logout checks. I1-19 failed because the owner could grant a second cross-signing replacement without a new upstream authentication. I1-23 failed because active refresh and the MAS browser session continued authorizing Matrix access after upstream removal with logout delivery unavailable. Compare the MAS fork and complete operator-selected personal-session profile in the [sign-in plan](plan.md#3-i1--local-matrix-environment-and-feasibility-gates).
+**Stock MAS is blocked at I1.** Stock MAS satisfied the headless consent and delivered device logout checks. I1-19 failed because the owner could grant a second cross-signing replacement without a new upstream authentication. I1-23 failed because active refresh and the MAS browser session continued authorizing Matrix access after upstream removal with logout delivery unavailable. The preferred future MAS fork and last-resort administrative design are documented in the [sign-in plan](plan.md#3-i1--local-matrix-environment-and-feasibility-gates).
+
+## 2026-11-30 rerun
+
+`scripts/check stack --phase I1` ran the stock OIDC and unused-allowance suites on MAS 1.28.0 and Synapse 1.165.0. Delivered device logout denied access on the first sample (0.019 s), rejected refresh, and left the other enrolled device working. Both refreshes were refused on account lock. With logout delivery withheld, refresh and cookie reauthorization still worked at 60.2 s with a 60 s access token. The reset credential and cookie could approve another reset without new proof. The unused Synapse allowance expired at 601.0 s. The aggregate returned 1, as required for the two failed production gates.
+
+I1-20 also passed through the real Rust core in P1/I2 using matrix-rust-sdk’s OAuth session restoration and a successful sync. The implemented client uses the statically registered HTTPS fragment callback. MAS appended a literal empty fragment to the query-mode response in the early real-provider test. The SIWK parser rejects that response. The historical Python loopback probe reads the query and does not distinguish a trailing empty fragment.
+
+The additional `checks/I1/compatibility.py` suite passed all fourteen cases with the live MAS and disposable upstream. With RS256 and ES256 configured separately, the native client reached the expected user and surviving device keys after a fresh sign-in. MAS refused wrong-audience, expired and unknown-key ID tokens at its upstream callback (HTTP 500). Discarding cookies during authorization prevented completion (400). A pre-existing conflicting localpart yielded a MAS page without a grant. The registered private-use and loopback fixtures received a query response. The implemented client uses the independently verified HTTPS fragment response. Multiple fixture accounts imported the same suggested display name without a localpart collision. For both algorithms, signup plus ordinary refresh added one active MAS OAuth session. Another fresh sign-in with the same device added a second active OAuth session, although the Matrix device and keys remained the same. This rules out treating reauthentication as revocation of the earlier session. P1 covers coordinated rotating refresh and recovery after losing the response.
+
+| I1 checks | Local result |
+|---|---|
+| 01–03 | Repeated startup, pinned images, C locale and disabled passwords/registration passed. |
+| 04–11 | Historical administrative design, retired. |
+| 12–15 | Headless consent, stable subject and device keys, and delivered logout passed. |
+| 16–17 | Both configured signing algorithms passed, with negative token cases, verbatim localpart import, duplicate display names and a collision refusal. |
+| 18 | MAS rotated both tokens. One active session remained after refresh. A fresh sign-in added a session while preserving the device. See the P1 crash-recovery and cross-process tests. |
+| 19 | Failed fresh proof per approval. First use and the independent ten-minute expiry measurement passed. |
+| 20–22 | The real SDK completed the HTTPS fragment flow. The fixture measured native query callbacks and confirmed that dropping MAS cookies interrupts sign-in. Only the HTTPS fragment callback is registered for the shipped core. |
+| 23 | Failed to demonstrate a finite server-enforced bound with ongoing credential use after loss of logout delivery. |
 
 ## Local setup and reproduction
 
 Pinned MAS 1.28.0, Synapse 1.165.0, PostgreSQL 17.7 and nginx 1.28.0 ran on an isolated Compose network. The upstream I1 test provider signs real RS256 OIDC tokens for synthetic enrollments. Each probe has its own subject, native S256 PKCE requests and cookie jars. Removing or locking an identity at the fixture denies fresh upstream authorization. These tests exercise live MAS and Synapse; real DID-signature acceptance belongs to I2.
 
-From the did-chat checkout, set a fresh test instance and a free loopback port. The full I1 runner also allocates a fresh project, runs the personal-session and OIDC suites, and reports a nonzero result for a blocked gate.
+From the did-chat checkout, set a fresh test instance and a free loopback port. The full I1 runner also allocates a fresh project, runs the stock OIDC and reset-window suites, and reports a nonzero result for a blocked gate.
 
 ```sh
 export DID_CHAT_STACK_INSTANCE=revision-n28b DID_CHAT_STACK_PORT=18872
@@ -14,7 +33,6 @@ deploy/local/stack up --feasibility
 scripts/check unit --phase I1
 deploy/local/stack probe --feasibility --suite oidc
 deploy/local/stack probe --feasibility --suite reset-window
-deploy/local/stack probe --feasibility --suite personal
 deploy/local/stack clean --feasibility
 ```
 
@@ -33,4 +51,4 @@ For just the feasibility fixture the MAS GraphQL listener permits bearer access 
 
 The full personal-session fixture was rerun separately. It preserved device keys on renewal and rejected the old token after 120.3 seconds of polling. An actively used five-second token expired after 5.1 seconds with no revocation. Device removal needed the separate Synapse admin delete. The bare MAS lock still allowed regeneration and a cached whoami, so approval mode remains unavailable on this profile. Its runner obtains fresh fixture management credentials when a measurement outlives the short I1 access TTL.
 
-I1-14, the full I1-16–18 matrix, I1-20, additional callback forms and the full cookie-on/off comparison remain unqualified for stock OIDC. Production OxRunner consent handling, SDK session handoff, real-provider Matrix tests and mode switching stay behind I1. The [earlier personal-session evidence](i1-evidence.md) and [real-provider fallback conformance](i2-evidence.md) apply to the break-glass profile. An existing deployment would need independent migration and restore evidence before changing profiles.
+The November 24 [personal-session evidence](i1-evidence.md) and [integration conformance](i2-evidence.md) describe the retired prototype. The implemented stock profile requires a fresh development store. Migrating an existing account, its encryption keys and its session requires a separate migration and restore design.

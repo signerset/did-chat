@@ -1,8 +1,16 @@
-# Handoff: companion iOS app (`mpas-companions-ios`)
+# Native client integration
 
-**Temporary.** This file collects what this repository's MVP specification (`docs/features/mvp/spec.md`, "MVP" below) and the sign-in specification in `signerset/did-root-auth` ("did-root-auth" below) ask of the companion iOS app (working name OxRunner), until those changes are made in `mpas-companions-ios/docs/features/mvp/spec.md` (§9 messaging). Delete this file once they are. Nothing here is implemented, and the iOS repository has not been changed.
+**Temporary.** This file collects what this repository's MVP specification (`docs/features/mvp/spec.md`, "MVP" below) and the sign-in specification in `signerset/did-root-auth` ("did-root-auth" below) ask of the companion iOS app, for the companion app’s messaging specification. Delete this file once they are. The integration checklist below covers consuming the local packages. Product and hardware validation belong to the app project.
 
 **Non-normative** for did-chat and did-root-auth: the iOS specification decides how the app behaves. Labels keep the meanings of MVP §2.
+
+## Stock MAS app integration
+
+Refresh the sibling did-root-auth and did-chat checkouts together and rebuild the local Swift package with `scripts/package-native apple`. Integrate the matching generated wrapper and XCFramework in the app and its extension. Keep the permanent account ID, signer and per-device App Group directory consistent across processes. For the retired prototype, use a fresh test account and directory until a migration is separately qualified.
+
+Use the core’s signup, enrollment and resume entry points. The core owns consent, PKCE, session storage and renewal. Surface `ChatError.UnexpectedPage` as a stopped sign-in. Present `ChatError.ResetUnavailable` as an unavailable operation and keep first-time cross-signing and normal device verification available. The MAS upstream secret belongs exclusively to the server registration.
+
+On a physical device against the stock development stack, test signup, extension resume and sync, encrypted send and receive, explicit verification, and enrollment of another device into the original account. Record the OS, package revisions and results. Production rollout waits for I1-19 and I1-23.
 
 ## 1. Decisions to record in the iOS spec
 
@@ -19,10 +27,10 @@
 
 - Consume the shared core's Swift package and implement the Secure Enclave signer (MVP §4.1, did-root-auth §9.1).
 - The messaging key must allow signing without user interaction, because the Notification Service Extension renews tokens or signs in again in the background (did-root-auth §7.3, §7.12).
-- The messaging key is not the MPAS approval key (did-root-auth §5).
+- The messaging key is not the application approval key (did-root-auth §5).
 - Persist `account_id` separately from the current signer: it remains the original canonical signup DID when an authorized key replaces it. The OIDC subject and Matrix user stay unchanged, so existing connections stay unchanged. The original key has no residual access after removal; root delegation remains future work (did-root-auth D26).
-- The app and extension share one Matrix device and coordinate renewal through the core (MVP §4.3). The OIDC profile uses standard MAS refresh and atomically shares the returned access/refresh pair, including refresh-token rotation. The full fallback renews through signed login; its candidate renewal design is in `docs/features/agent-client/research.md` §6. Fresh sessions or reauthentication can still need background DID signing.
-- Resetting cross-signing uses the deployment’s complete profile: MAS approval with fresh DID authentication for OIDC, or the signed reset operation for personal sessions. There is no reset-only hybrid (`docs/features/sign-in-integration/spec.md` §6).
+- The app and extension share one Matrix device and coordinate renewal through the core (MVP §4.3). The OIDC profile uses standard MAS refresh and atomically shares the returned access/refresh pair, including refresh-token rotation. Fresh sessions or reauthentication can still need background DID signing.
+- Initial cross-signing setup is supported. Surface reset unavailability and unexpected sign-in pages as distinct errors. Keep the consent decision inside the core (`docs/features/sign-in-integration/spec.md` §6).
 
 ## 3. Connecting with an agent
 
@@ -40,9 +48,9 @@ Sygnal holds the app's Apple push credentials and is run by the app's publisher 
 
 ## 5. Control messages
 
-MPAS setup synchronization uses typed control messages between the app and its agents. Design notes are in `docs/features/agent-client/research.md` §10; the message types are defined by MPAS (MVP §11).
+Application setup synchronization uses typed control messages between the app and its agents. Design notes are in `docs/features/agent-client/research.md` §10; the message types are defined by the consuming application (MVP §11).
 
 ## 6. Open items for the iOS spec
 
-- **Admission tokens from the app's backend** (did-root-auth D15, §7.2, §15): the backend applies OxRunner's account controls, issues tokens for signed-in people and for agents they invite, and locks the accounts of people it disables. x402 signup comes later and is for agents, so in-app purchase is not needed.
+- **Admission tokens from the app's backend** (did-root-auth D15, §7.2, §15): the backend applies the client core's account controls, issues tokens for signed-in people and for agents they invite, and locks the accounts of people it disables. x402 signup comes later and is for agents, so in-app purchase is not needed.
 - **Server-side key backup:** the iOS app and the agent do not enable it in the MVP (MVP §5, did-root-auth D7). The iOS spec decides whether that changes.

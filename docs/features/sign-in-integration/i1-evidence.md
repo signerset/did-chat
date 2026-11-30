@@ -1,5 +1,7 @@
 # I1 local feasibility, 2026-11-24
 
+Historical prototype, retired 2026-11-30. The current stock MAS measurements are in [i1-stock-mas.md](i1-stock-mas.md).
+
 Historical decision for the 2026-11-24 run. The [2026-11-28 stock MAS results](i1-stock-mas.md) supersede the consent-page stopping point and establish the current break-glass policy.
 
 **Selected profile: `personal_sessions`.** The native OIDC sign-in reached an interactive consent page on the pinned MAS after successful upstream sign-in. The personal-session path passed the applicable runtime checks. Approval-mode signup is disabled for this integration (O7).

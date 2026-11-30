@@ -1,5 +1,13 @@
 # Deployment validation
 
+## Stock OIDC, 2026-11-30
+
+`scripts/check stack --phase P3` passed on loopback with the generic did-login release and digest-pinned stock peers. An issuer-admitted device signed up and synced through the real provider and MAS, renewed its session, and kept its Matrix device. The public proxy served verified source archives and rejected operator routes. Signed federation returned 200 for a listed server and 403 for an unlisted server. Sygnal loaded its isolated configuration with zero push recipients.
+
+The fifteen-second retention test removed the older event and kept the last event, seven room state rows, one to-device entry, one media record and its backing file. The backup retained the purged event. The log contained its event ID and omitted the message body. Replication peers, push actions and push summaries all counted zero. `scripts/check mirror --phase P3` exited 77 because the mirror coordinates and mirrored provider digest were unavailable.
+
+## Historical deployment runs
+
 On 2026-11-24, `scripts/check stack --phase P3` started the production Compose definition on loopback with private TLS, issuer admission, the full personal-session integration and disposable databases. The equivalent upstream image digests were pulled directly and the locally built provider ran by manifest digest. Pulling all versioned digests from the project's registry still requires that registry and its contents.
 
 | Test | Observation |

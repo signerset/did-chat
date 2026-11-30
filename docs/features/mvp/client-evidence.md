@@ -1,5 +1,15 @@
 # Shared client acceptance
 
+## Stock OIDC, 2026-11-30
+
+`scripts/check ci --phase P1` exercised signed P-256 and Ed25519 login, two processes on one device, standard MAS refresh, encrypted rooms and messages, emoji and QR verification, and refusing an unavailable reset. A test process terminated after receiving a real rotated refresh token and before persisting it. The parent resumed through the public core, synced, and retained the same device keys. The core is the single OAuth refresh coordinator. A per-device file lock serializes calls to the MAS token endpoint and replacement of the stored token pair. Each SDK client restores the resulting credential generation. Two processes racing to renew advanced the stored generation exactly once. A rejected enrollment left its directory usable for enrollment into the correct account. A separate Matrix write with a rejected access token triggered renewal and returned the original error to the caller. A subsequent write succeeded.
+
+The identity-change test preserved the observer’s trust database, restored a disposable Synapse snapshot taken before the peer’s first master key, and bootstrapped the peer’s separately enrolled device. The observer detected the new identity, reported the account unverified, and refused the send with `VerifiedUserChangedIdentity`. Explicit acknowledgement and standard to-device verification restored encrypted messaging. No reset permission was granted by the application. Separate checks refused the wrong upstream client, a foreign issuer and malformed discovery.
+
+`scripts/check ci --phase P2` generated Swift and Kotlin bindings with distinct unexpected-page and reset-unavailable errors. The macOS Swift consumer ran, the XCFramework included arm64 device and simulator slices, and the Gradle consumer compiled against the JAR. Current checksums are written by the build to `.local/native/{apple,kotlin}-sha256.json`. The checksum table below belongs to the earlier build.
+
+## Historical prototype
+
 On 2026-11-24, `scripts/check ci --phase P1` passed against fresh PostgreSQL, MAS 1.28.0, Synapse 1.165.0 and the compiled provider. The Rust client used matrix-sdk 0.19.1 and did-login-client 0.1.0. The selected profile is `personal_sessions`. The I1 decision makes standard MAS refresh, refresh-token rotation and upstream authorization callback tests inapplicable to this build.
 
 | Tests | Local observation |

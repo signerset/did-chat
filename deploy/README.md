@@ -1,6 +1,6 @@
 # Matrix deployment
 
-The homeserver bundle uses the full personal-session profile. The operator supplies the permanent server name, a controlled discovery namespace, federation members, TLS credentials and the private service settings. The app-side Sygnal instance has its own push credentials and deployment lifecycle.
+The homeserver bundle uses stock upstream OIDC for development. The operator supplies the permanent server name, a controlled discovery namespace, federation members, TLS credentials and the private service settings. The app-side Sygnal instance has its own push credentials and deployment lifecycle.
 
 The exact upstream pins are in `images.json`. Sygnal v0.15.1 retains the Apache-2.0 licence specified by the MVP. Synapse's image provenance identifies revision `0adca7d1f768f45edf9452e423d32e46d4688767`. MAS's OCI revision label identifies `05745b278d52a4cde1ac6396272f84be875159c3`.
 
@@ -10,7 +10,7 @@ Back up the three PostgreSQL databases, provider-private volume (subject generat
 
 ## Rendering the homeserver definition
 
-The renderer currently packages only the complete personal-session profile. An operator must select it explicitly because did-login will hold MAS and Synapse admin credentials. Stock MAS cutover is blocked by the [I1 results](../docs/features/sign-in-integration/i1-stock-mas.md). The flag selects a deployment before account creation. A transition for an existing population requires separate continuity and restore evidence.
+Stock upstream OIDC is the sole development profile. Production is blocked by I1-19 and I1-23. See [I1 results](../docs/features/sign-in-integration/i1-stock-mas.md).
 
 Prepare a private settings directory, accessible only to the operator and the named service containers. The following files are inputs. Generate per-deployment credentials using supported service tooling.
 
@@ -18,15 +18,15 @@ Prepare a private settings directory, accessible only to the operator and the na
 |---|---|
 | `pg/` | `admin-password`, `mas-password`, `syn-password`, `provider-password` for first initialization. |
 | `synapse/` and `data/` | `synapse.json` with listener on 8008, private MAS and PostgreSQL configuration and signing-key path. Persist signing keys and media in `data/`. |
-| `mas/` | `mas.json`, `rsa.pem` and the TLS trust bundle `ca.pem`. Separate the MAS public listener on 8080 from admin on 8081. Register only the public JWK of the provider's private-key-JWT operator client. |
-| `provider/` | `integration.json`, MAS client signing key `mas-client.pem`, `trusted-issuers.json`, `operator-credential` and `db-password`. Reference the Synapse operator token in the provider-private volume. Provision and rotate that credential through operator tooling. The disposable-stack bootstrap token has a 24-hour lifetime. |
+| `mas/` | MAS configuration, signing key and private TLS trust chain. Register the public native client and configure did-login as the sole upstream via PKCE and client_secret_basic over TLS. |
+| `provider/` | Database password, provider operator credential and trusted admission issuers. Persist the signing and subject secrets in the provider volume. The private operator initializes an active RS256 key and the MAS pairwise authorization-code registration including its exact callback and logout URI. |
 | `tls/` | `cert.pem` and `key.pem` for the server name and its matrix, mas and op subdomains. |
 
 Set `SERVER_NAME`, `DISCOVERY_NAMESPACE`, `FEDERATION_MEMBERS` (comma separated), `IMAGE_MIRROR` and `DID_LOGIN_IMAGE` (the mirror's versioned `did-login` reference and manifest digest). The renderer uses `RETENTION_WINDOW` when supplied. The default production admission mode is issuer. The bootstrap credentials in the local tester are disposable. `deploy/local/stack prepare` generates example private inputs for that tester only.
 
 ```sh
 deploy/package-source .local/recipient-source
-deploy/render --break-glass-personal-sessions --private-settings "$PRIVATE_SETTINGS" --source-dir .local/recipient-source --output .local/bundle
+deploy/render --private-settings "$PRIVATE_SETTINGS" --source-dir .local/recipient-source --output .local/bundle
 docker compose --env-file .local/bundle/compose.env -f deploy/compose.yaml config --quiet
 ```
 

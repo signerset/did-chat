@@ -1,4 +1,4 @@
-"""Run SDK acceptance against a fresh complete personal-session environment."""
+"""Run SDK acceptance against a fresh stock OIDC environment."""
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 instance = "sdk-"+secrets.token_hex(5)
 site = instance+".siwk.test"
-state = Path(".local/personal-"+instance).resolve()
+state = Path(".local/oidc-"+instance).resolve()
 with socket.socket() as port_socket:
     port_socket.bind(("127.0.0.1",0))
     port = str(port_socket.getsockname()[1])
@@ -24,8 +24,58 @@ try:
         def test(name):
             run(["cargo","test","--locked","-p","did-chat-core","--test","matrix","--","--ignored","--exact",name,"--nocapture"])
         test("sdk_lifecycle")
+        # Snapshot the fixture before the peer ever creates a master key. Keep the
+        # observer's verified local store when the server and peer restore that snapshot.
+        # This exercises an actual remote identity change without a reset-approval API.
+        env["CHAT_TEST_RESTORE_STAGE"]="snapshot"
+        test("peer_identity_continuity")
+        project="didchat-oidc-"+instance
+        synapse=project+"-synapse-1"
+        run(["docker","stop",synapse])
+        run(["docker","exec",project+"-postgres-1","psql","-X","-v","ON_ERROR_STOP=1","-U","postgres",
+             "-c","CREATE DATABASE synapse_backup WITH TEMPLATE synapse OWNER synapse"])
+        run(["deploy/local/stack","up"])
+        env["CHAT_TEST_RESTORE_STAGE"]="verify"
+        test("peer_identity_continuity")
+        run(["docker","stop",synapse])
+        # A live observer has already consumed stream positions past the backup.
+        # Keep sequences monotonic so new events are visible to that observer.
+        psql = ["docker","exec","-i",project+"-postgres-1","psql","-XAt","-v","ON_ERROR_STOP=1","-U","postgres"]
+        query = """SELECT format('SELECT setval(%L,%s);',
+                   format('%I.%I',schemaname,sequencename),last_value)
+                   FROM pg_sequences WHERE schemaname='public' AND last_value IS NOT NULL"""
+        positions = subprocess.check_output(psql+["-d","synapse","-c",query],env=env)
+        subprocess.run(psql+["-d","synapse_backup"],env=env,input=positions,check=True,stdout=subprocess.DEVNULL)
+        settings=state/"synapse/synapse.json"
+        config=json.loads(settings.read_text())
+        config["database"]["args"]["database"]="synapse_backup"
+        settings.write_text(json.dumps(config))
+        run(["deploy/local/stack","up"])
+        env["CHAT_TEST_RESTORE_STAGE"]="restored"
+        test("peer_identity_continuity")
         well_known = state/"tls/matrix-client.json"
-        for extension in [None,{"mode":"unknown"},{"mode":"oidc","client_id":"mas"}]:
+        original = json.loads(well_known.read_text())
+        mismatch = json.loads(well_known.read_text())
+        mismatch["test.siwk.did_login"]["client_id"] = "another-service"
+        well_known.write_text(json.dumps(mismatch))
+        test("reject_wrong_broker")
+        well_known.write_text(json.dumps(original))
+        proxy = state/"tls/nginx.conf"
+        host = "server_name op."+site+";"
+        route = """location = /authorize {
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_set_header Accept-Encoding "";
+          sub_filter_types application/json;
+          sub_filter '"issuer":"https://op.SITE"' '"issuer":"https://foreign.siwk.test"';
+          proxy_pass http://op:8090;
+        }""".replace("SITE", site)
+        config = proxy.read_text()
+        assert host in config
+        proxy.write_text(config.replace(host, host+" "+route))
+        run(["docker","exec",project+"-tls-1","nginx","-c","/config/nginx.conf","-s","reload"])
+        test("reject_wrong_broker")
+        for extension in [None,{"mode":"unknown"},{"mode":"oidc"}]:
             doc = json.loads(well_known.read_text())
             doc.pop("test.siwk.did_login",None)
             if extension is not None: doc["test.siwk.did_login"]=extension

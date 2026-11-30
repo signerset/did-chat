@@ -113,8 +113,12 @@ async fn wait_state(
     Err("verification progress timed out".into())
 }
 async fn interactive(a: &Chat, b: &Chat, qr: bool, own: bool) -> TestResult {
+    verify_pair(a, b, qr, own, own).await
+}
+
+async fn verify_pair(a: &Chat, b: &Chat, qr: bool, own: bool, to_device: bool) -> TestResult {
     let flow = a
-        .request_verification(b.user_id(), own.then_some(b.device_id()))
+        .request_verification(b.user_id(), to_device.then_some(b.device_id()))
         .await
         .map_err(|e| format!("start verification: {e}"))?;
     for invite in b.invites().await? {
@@ -217,13 +221,12 @@ async fn sdk_lifecycle() -> TestResult {
     b.join(&room).await?;
     ready_for_sync(&[&a, &b]).await?;
     let group = a.create_room(vec![]).await?;
-    let dir = PathBuf::from(env::var("CHAT_TEST_STORE")?).join("alice/sign-in.sqlite");
-    let payload: Vec<u8> = rusqlite::Connection::open(dir)?.query_row(
-        "SELECT payload FROM did_login_sessions",
+    let dir = PathBuf::from(env::var("CHAT_TEST_STORE")?).join("alice/core.sqlite");
+    let access: String = rusqlite::Connection::open(dir)?.query_row(
+        "SELECT access FROM oauth_session",
         [],
         |r| r.get(0),
     )?;
-    let credential: did_login_client::IntegrationSession = serde_json::from_slice(&payload)?;
     let site = env::var("CHAT_TEST_SITE")?;
     let mut transport = Transport::default();
     transport.add_ca(&fs::read(env::var("CHAT_TEST_CA")?)?)?;
@@ -238,7 +241,7 @@ async fn sdk_lifecycle() -> TestResult {
             .get(format!(
                 "{api}/rooms/{encrypted_room}/state/m.room.encryption/"
             ))
-            .bearer_auth(&credential.access_token)
+            .bearer_auth(&access)
             .send()
             .await?;
         assert_eq!(
@@ -255,7 +258,7 @@ async fn sdk_lifecycle() -> TestResult {
     ] {
         let response = http
             .get(format!("{api}/{path}"))
-            .bearer_auth(&credential.access_token)
+            .bearer_auth(&access)
             .send()
             .await?;
         assert_eq!(response.status(), 404);
@@ -282,6 +285,15 @@ async fn sdk_lifecycle() -> TestResult {
         .await
         .map_err(|e| format!("independent cross-user QR: {e}"))?;
     println!("P1 cross-user QR verified another account's master key");
+    // An invalid enrollment for a different account must leave this store available.
+    let refused = login("second-key", false)
+        .await?
+        .enroll(b.account_id().to_owned(), "invalid-fixture-code")
+        .await;
+    assert!(matches!(
+        refused,
+        Err(Error::SignIn(did_login_client::Error::Provider(_)))
+    ));
     let extra_login = login_with_settings(
         "second-key",
         false,
@@ -324,8 +336,29 @@ async fn sdk_lifecycle() -> TestResult {
         let mut child = child;
         child.wait()
     });
+    let store = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !store.join("child-ready").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let db = rusqlite::Connection::open(store.join("alice/core.sqlite"))?;
+    let generation = || {
+        db.query_row("SELECT generation FROM oauth_session", [], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    let before = generation()?;
+    db.execute("UPDATE oauth_session SET expires=0", [])?;
+    fs::write(store.join("renew"), b"ready")?;
     a.sync_once(10).await?;
     assert!(wait.await??.success());
+    assert_eq!(
+        generation()?,
+        before + 1,
+        "only one process may rotate the session"
+    );
     // Both futures are submitted before handover finishes. The queued send must use
     // the restored client, keep the device keys and reach the encrypted room once.
     let (synced, pending) = tokio::join!(
@@ -338,33 +371,35 @@ async fn sdk_lifecycle() -> TestResult {
     let again = b.send_text(&room, "after reload").await?;
     let mut listener = a.subscribe();
     assert!(received(&a, &mut listener, &again).await?);
-    b.reset_cross_signing()
-        .await
-        .map_err(|e| format!("SDK cross-signing reset: {e}"))?;
-    println!("P1 SDK identity reset succeeded");
-    ready_for_sync(&[&a, &b]).await?;
-    let changed = a.trust(b.user_id(), b.device_id()).await?;
-    assert!(!changed.verified_account);
-    assert!(changed.identity_changed);
     assert!(matches!(
-        a.send_text(&room, "withheld").await,
-        Err(Error::VerifiedUserChangedIdentity)
+        b.reset_cross_signing().await,
+        Err(Error::ResetUnavailable)
     ));
-    a.withdraw_account_verification(b.user_id()).await?;
-    if b.trust(a.user_id(), a.device_id()).await?.identity_changed {
-        b.withdraw_account_verification(a.user_id()).await?;
-    }
-    ready_for_sync(&[&a, &b]).await?;
-    println!("P1 changed identity detected and explicitly acknowledged");
-    Box::pin(interactive(&a, &b, false, false))
-        .await
-        .map_err(|e| format!("verify replacement: {e}"))?;
     assert!(a.trust(b.user_id(), b.device_id()).await?.verified_account);
-    let recovered = a.send_text(&room, "reverified replacement").await?;
-    assert!(received(&b, &mut events, &recovered).await?);
-    println!(
-        "P1 concurrent process sync, persistent keys, identity change and cross-account QR passed"
+
+    let crash = std::process::Command::new(env::current_exe()?)
+        .args(["--ignored", "--exact", "interrupted_refresh", "--nocapture"])
+        .status()?;
+    assert_eq!(crash.code(), Some(42));
+    a.sync_once(1).await?;
+    assert_eq!(keys, a.identity_keys().await?);
+    println!("P1 recovered an interrupted MAS refresh with the same local device keys");
+
+    // Surface the original write failure, repair the credential, and allow a caller
+    // to choose whether to retry the operation.
+    let db = rusqlite::Connection::open(
+        PathBuf::from(env::var("CHAT_TEST_STORE")?).join("alice/core.sqlite"),
+    )?;
+    db.execute(
+        "UPDATE oauth_session SET access='invalid-fixture-token', generation=generation+1",
+        [],
+    )?;
+    let result = a.create_room(vec![]).await;
+    assert!(
+        matches!(result, Err(Error::Matrix(ref err)) if matches!(err.client_api_error_kind(),
+        Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken{..})))
     );
+    assert!(a.create_room(vec![]).await.is_ok());
     Ok(())
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -373,13 +408,15 @@ async fn second_process() -> TestResult {
     let account = env::var("CHAT_TEST_ACCOUNT")?;
     let chat = login("alice", true).await?.resume(account).await?;
     chat.sync_once(1).await?;
-    // Expire the cached local integration credential; the provider issues a real replacement.
-    let db = rusqlite::Connection::open(
-        PathBuf::from(env::var("CHAT_TEST_STORE")?).join("alice/sign-in.sqlite"),
-    )?;
-    db.execute("UPDATE did_login_sessions SET expires_at=0", [])?;
+    let store = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    fs::write(store.join("child-ready"), b"ready")?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !store.join("renew").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
     chat.sync_once(1).await?;
-    tokio::time::sleep(Duration::from_millis(25)).await;
     Ok(())
 }
 
@@ -393,6 +430,273 @@ async fn reject_profile() -> TestResult {
             .and_then(|e| e.downcast::<Error>().ok())
             .as_deref(),
         Some(Error::Profile)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "disposable rendered deployment"]
+async fn issuer_login_and_refresh() -> TestResult {
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    let admission = serde_json::from_slice(&fs::read(root.join("admission.json"))?)?;
+    let chat = login("probe", false)
+        .await?
+        .sign_up(None, None, Some(admission))
+        .await?;
+    chat.sync_once(1).await?;
+    rusqlite::Connection::open(root.join("probe/core.sqlite"))?
+        .execute("UPDATE oauth_session SET expires=0", [])?;
+    chat.sync_once(1).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real issuer, MAS and two enrolled devices"]
+async fn provider_matrix_lifecycle() -> TestResult {
+    let a = login("original", true)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    let account = a.account_id().to_string();
+    let next = login("replacement", false).await?;
+    let code = a.authorize_key(next.did(), None).await?;
+    let b = next.enroll(account.clone(), &code).await?;
+    assert_eq!(a.user_id(), b.user_id());
+    assert_ne!(a.device_id(), b.device_id());
+    a.sync_once(1).await?;
+    b.sync_once(1).await?;
+    let keys = b.identity_keys().await?;
+    b.remove_key(&account).await?;
+    assert!(
+        login("original", true)
+            .await?
+            .sign_up(None, None, None)
+            .await
+            .is_err()
+    );
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    rusqlite::Connection::open(root.join("original/core.sqlite"))?
+        .execute("UPDATE oauth_session SET expires=0", [])?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(150);
+    loop {
+        let db = rusqlite::Connection::open(root.join("original/core.sqlite"))?;
+        db.execute("UPDATE oauth_session SET expires=0", [])?;
+        drop(db);
+        match a.sync_once(1).await {
+            Err(Error::SignIn(did_login_client::Error::Provider(_))) => break,
+            Err(e) => return Err(e.into()),
+            Ok(_) => (),
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "removed enrollment still has Matrix access"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    b.sync_once(1).await?;
+    assert_eq!(keys, b.identity_keys().await?);
+    assert!(matches!(
+        b.reset_cross_signing().await,
+        Err(Error::ResetUnavailable)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "real provider with an operator-reapplied broker registration"]
+async fn relink_after_registration() -> TestResult {
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    let db = rusqlite::Connection::open(root.join("replacement/core.sqlite"))?;
+    let (account, matrix_user): (String, String) =
+        db.query_row("SELECT account, user_id FROM oauth_session", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    let existing = login("replacement", false)
+        .await?
+        .resume(account.clone())
+        .await?;
+    let next = login("third", true).await?;
+    let code = existing.authorize_key(next.did(), None).await?;
+    let fresh = next.enroll(account, &code).await?;
+    assert_eq!(fresh.user_id(), matrix_user);
+    let localpart = fresh
+        .user_id()
+        .trim_start_matches('@')
+        .split(':')
+        .next()
+        .unwrap();
+    assert_eq!(localpart.len(), 64);
+    assert!(
+        localpart
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    fresh.sync_once(1).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "operator controls the disposable provider's approval mode"]
+async fn approval_and_lock() -> TestResult {
+    let pending = login("pending", false).await?;
+    let account = pending.did().to_owned();
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    fs::write(root.join("pending-account"), &account)?;
+    match env::var("CHAT_TEST_STATE")?.as_str() {
+        "pending" => assert!(matches!(pending.sign_up(None,None,None).await,
+            Err(Error::SignIn(did_login_client::Error::Provider(ref code))) if code == "account_pending")),
+        "active" => {
+            pending.resume(account).await?.sync_once(1).await?;
+        }
+        "locked" => {
+            for (name, ec) in [("pending", false), ("replacement", false), ("third", true)] {
+                let db = rusqlite::Connection::open(root.join(name).join("core.sqlite"))?;
+                let bound: String =
+                    db.query_row("SELECT account FROM oauth_session", [], |row| row.get(0))?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(150);
+                loop {
+                    db.execute("UPDATE oauth_session SET expires=0", [])?;
+                    match login(name, ec).await?.resume(bound.clone()).await {
+                        Err(Error::SignIn(did_login_client::Error::Provider(code)))
+                            if code == "account_locked" =>
+                        {
+                            break;
+                        }
+                        Ok(_) => (),
+                        Err(err) => return Err(err.into()),
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "locked account retained its session"
+                    );
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+        _ => panic!("unknown fixture state"),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "parent terminates this process after a real, unpersisted MAS rotation"]
+async fn interrupted_refresh() -> TestResult {
+    let site = env::var("CHAT_TEST_SITE")?;
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?).join("alice");
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("oauth.lock"))?;
+    lock.lock()?;
+    let db = rusqlite::Connection::open(root.join("core.sqlite"))?;
+    let refresh: String =
+        db.query_row("SELECT refresh FROM oauth_session", [], |row| row.get(0))?;
+    db.execute("UPDATE oauth_session SET expires=0", [])?;
+    let mut transport = Transport::default();
+    transport.add_ca(&fs::read(env::var("CHAT_TEST_CA")?)?)?;
+    transport.resolve(
+        format!("mas.{site}"),
+        format!("127.0.0.1:{}", env::var("CHAT_TEST_PORT")?).parse()?,
+    );
+    let response = transport
+        .https_client()?
+        .post(format!("https://mas.{site}/oauth2/token"))
+        .form(&[
+            ("client_id", "01J00000000000000000000003"),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh),
+        ])
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert!(
+        response["refresh_token"]
+            .as_str()
+            .is_some_and(|rotated| rotated != refresh)
+    );
+    // Exit with the lock held and the replacement credential lost. The parent sees only
+    // the previous row and must recover through the normal public client entry point.
+    std::process::exit(42);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "P1 observes a real peer before and after restoring a disposable server backup"]
+async fn peer_identity_continuity() -> TestResult {
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    let setup = root.join("identity-fixture.json");
+    let stage = env::var("CHAT_TEST_RESTORE_STAGE")?;
+    if stage == "snapshot" {
+        let a = login("observer", true)
+            .await?
+            .sign_up(None, None, None)
+            .await?;
+        let b = login("peer", false)
+            .await?
+            .sign_up(None, None, None)
+            .await?;
+        let replacement = login("restored-peer", false).await?;
+        let code = b.authorize_key(replacement.did(), None).await?;
+        let restored = replacement.enroll(b.account_id().to_owned(), &code).await?;
+        cycle(&[&a, &b, &restored]).await?;
+        a.bootstrap_cross_signing().await?;
+        let room = a.create_dm(b.user_id()).await?;
+        b.join(&room).await?;
+        restored.sync_once(5).await?;
+        ready_for_sync(&[&a, &b]).await?;
+        fs::write(
+            setup,
+            serde_json::to_vec(&(a.account_id(), b.account_id(), room))?,
+        )?;
+        return Ok(());
+    }
+
+    let (observer, peer, room): (String, String, String) =
+        serde_json::from_slice(&fs::read(setup)?)?;
+    let a = login("observer", true).await?.resume(observer).await?;
+    let name = if stage == "verify" {
+        "peer"
+    } else {
+        "restored-peer"
+    };
+    let b = login(name, false).await?.resume(peer).await?;
+    b.bootstrap_cross_signing().await?;
+    ready_for_sync(&[&a, &b]).await?;
+    if stage == "restored" {
+        let changed = a.trust(b.user_id(), b.device_id()).await?;
+        assert!(changed.identity_changed && !changed.verified_account);
+        assert!(matches!(
+            a.send_text(&room, "withheld").await,
+            Err(Error::VerifiedUserChangedIdentity)
+        ));
+        a.withdraw_account_verification(b.user_id()).await?;
+    }
+    if stage == "restored" {
+        // This enrolled device establishes its own Olm session after the restore.
+        Box::pin(verify_pair(&a, &b, false, false, true)).await?;
+        ready_for_sync(&[&a, &b]).await?;
+    } else {
+        Box::pin(interactive(&a, &b, false, false)).await?;
+    }
+    assert!(a.trust(b.user_id(), b.device_id()).await?.verified_account);
+    if stage == "restored" {
+        let mut events = b.subscribe();
+        let sent = a.send_text(&room, "reverified peer").await?;
+        assert!(received(&b, &mut events, &sent).await?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "disposable trusted discovery and authorization-response variants"]
+async fn reject_wrong_broker() -> TestResult {
+    let outcome = login("broker-check", true)
+        .await?
+        .sign_up(None, None, None)
+        .await;
+    assert!(matches!(
+        outcome,
+        Err(Error::SignIn(did_login_client::Error::UntrustedDestination))
     ));
     Ok(())
 }

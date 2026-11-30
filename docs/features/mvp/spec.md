@@ -1,6 +1,6 @@
 # did-chat — MVP specification
 
-Status: Local implementation and evidence exist for the personal-session profile. The preferred stock MAS cutover is blocked at sign-in I1.
+Status: Stock upstream OIDC is the sole development profile. Production is blocked by I1-19 and I1-23.
 Repository: `signerset/did-chat`.
 Date: 2026-11-21. These sections were written from 2026-11-04 in the sign-in repository, then also named did-chat, and moved here when messaging was separated from sign-in (did-root-auth D16). The Matrix sign-in integration and the local Matrix environment followed on 2026-11-22 (did-root-auth D17); the integration has its own spec in `docs/features/sign-in-integration/`. Updated 2026-11-24 for complete sign-in profiles, standard MAS refresh, stable DID-derived identity and mirror source obligations (D3, D4).
 
@@ -10,7 +10,7 @@ did-chat is federated, end-to-end encrypted messaging for humans and AI agents. 
 
 did-root-auth (`signerset/did-root-auth`) defines key-based sign-in for any service: the Sign-In with Key protocol (SIWK, `specs/sign-in-with-key.md` there), the did-login service that implements it, and the client sign-in library. The integration through which did-login signs devices in to Matrix accounts is in this repository, with its own spec (`docs/features/sign-in-integration/spec.md`, did-root-auth D17). After sign-in, everything is standard Matrix: access tokens, devices, rooms, end-to-end encryption, cross-signing, verification, push, and federation.
 
-The project is product-independent. It must not depend on any one product's account system, and it may later be governed by OMA3 together with the federation it serves. The first consumer is the companion iOS app (`mpas-companions-ios`), and MPAS agents are the first agent consumers. Product-specific behavior, such as MPAS setup synchronization, is built by those products on the generic mechanisms here (§8, §11).
+The project is product-independent. It must not depend on any one product's account system, and it may later be governed by OMA3 together with the federation it serves. The first consumer is the companion iOS app (`native app`), and application agents are the first agent consumers. Product-specific behavior, such as application setup synchronization, is built by those products on the generic mechanisms here (§8, §11).
 
 This repository contains:
 
@@ -18,17 +18,17 @@ This repository contains:
 2. **The agent client**, a Linux binary that serves MCP tools over stdio and can also run as a persistent listener (§6).
 3. **The wake gateway**, a service that turns standard Matrix push into wake-up signals for agent hosts, without seeing message content (§7).
 4. **Deployment configuration** for the local Matrix environment, the homeserver bundle, and the app-side services (§10).
-5. **The sign-in integration**, which connects did-root-auth's did-login to Synapse and MAS, through MAS's upstream login or a fallback integration, and the did-login image (`docs/features/sign-in-integration/`).
+5. **The sign-in integration**, which connects did-root-auth's did-login to Synapse and MAS, through MAS's upstream login, and the did-login image (`docs/features/sign-in-integration/`).
 
 **How the pieces fit (D2).** A deployment draws on three repositories:
 
 - **did-root-auth** provides sign-in: SIWK, did-login, and the sign-in library. It knows nothing about Matrix.
-- **The Matrix mirror** holds Synapse and MAS, unmodified, at the versions pinned here (§10.2). It becomes a fork only if a change this project needs is refused upstream (sign-in integration O5) or upstream stops shipping security fixes for the pinned versions.
-- **did-chat**, this repository, joins them. On the server side it is deployment and configuration: Synapse and MAS from the mirror, the did-login image built from did-root-auth's crates, and the settings that make MAS accept did-login (sign-in integration spec §8). The homeserver bundle runs no code from this repository unless the fallback integration is needed (sign-in integration spec §4.2). On the client side it is code: the shared client core and its bindings, the agent client, and the wake gateway, an app-side service (§10.4).
+- **The Matrix mirror** holds unmodified Synapse and MAS releases (§10.2). The sign-in specification documents a separate future fork for I1-19 and I1-23.
+- **did-chat**, this repository, joins them. On the server side it is deployment and configuration: Synapse and MAS from the mirror, the did-login image built from did-root-auth's crates, and the settings that make MAS accept did-login (sign-in integration spec §8). The homeserver runs stock service binaries configured by this repository. On the client side it is code: the shared client core and its bindings, the agent client, and the wake gateway, an app-side service (§10.4).
 
 The client side is needed because a standard Matrix client, such as Element, cannot sign in with a key: it would open did-login in a browser and find nothing to sign with. Apps and agents sign in through the shared client core instead.
 
-**Scope of this specification.** This spec is normative for the shared client core (§4), its trust settings (§5), connections between participants (§8), retention (§9), and deployment (§10). The sign-in integration has its own spec and plan. The agent client, the wake gateway, message handling, and product control messages are not specified yet. Their research is kept, non-normative, in `docs/features/agent-client/research.md`, and the iOS app's share in `docs/handoffs/mpas-companions-ios.md` until the iOS repository is updated (§11).
+**Scope of this specification.** This spec is normative for the shared client core (§4), its trust settings (§5), connections between participants (§8), retention (§9), and deployment (§10). The sign-in integration has its own spec and plan. The agent client, the wake gateway, message handling, and product control messages are not specified yet. Their research is kept, non-normative, in `docs/features/agent-client/research.md`, and the iOS app's share in `docs/handoffs/native-app.md` until the iOS repository is updated (§11).
 
 ## 2. How to read this spec
 
@@ -47,10 +47,10 @@ did-chat numbers its own decisions and open decisions (D1). A number written wit
 | # | Decision |
 |---|---|
 | D1 | (2026-11-24) did-chat keeps its own decision and open-decision numbers, separate from did-root-auth's. did-root-auth serves services other than Matrix and may be governed apart from this repository, so it neither records did-chat's decisions nor reserves numbers for them. Open decisions that moved here from did-root-auth (O2, O5 to O9) keep their numbers, O16 and O17 were first recorded here, and new ones continue from O18. References to the other repository's numbers always name it. did-root-auth records the same split as its D25. |
-| D2 | (2026-11-24) A deployment draws on three repositories: did-root-auth for sign-in, a mirror of Synapse and MAS kept unmodified, and this repository, which deploys and configures them and holds the client code (§1). Sign-in with a key is enabled on the server by configuration only on the preferred profile; the full fallback compiles in the integration. The mirror becomes a fork only when §10.2’s conditions are met. |
-| D3 | (2026-11-24) I1 selects one complete sign-in profile before users exist: preferred upstream OIDC with standard MAS refresh and no admin integration, or the full personal-session fallback. A finite server-enforced removal bound and headless reset must be demonstrated for the selected profile. Client disposal of refresh tokens/cookies is not revocation; a reset-only hybrid is outside this MVP. |
-| D4 | (2026-11-24) did-root-auth’s permanent account ID is the original canonical signup DID (its D26). Authorized replacement keys change credentials, not the account, OIDC subject or Matrix user. MAS imports the provider’s stored 64-character lowercase-hex subject verbatim as localpart; it never lowercases an arbitrary subject or automatically links a collision. Root delegation remains future work. |
-| D5 | (2026-11-28) OxRunner may approve only its own bound authorization at the trusted MAS. Stock MAS must pass the revocation and owner reset tests in sign-in I1 before cutover. A mandatory failure triggers a decision between patching MAS and explicitly deploying the complete personal-session integration as break-glass. |
+| D2 | Deploy unmodified Synapse and MAS with the stock generic did-login release image. |
+| D3 | Stock upstream OIDC is the only implemented mode. Ordinary MAS refresh preserves the Matrix session. Production requires a finite lost-logout bound and fresh proof for every reset. |
+| D4 | (2026-11-24) did-root-auth’s permanent account ID is the original canonical signup DID (did-root-auth D26). Authorized replacement keys change credentials, not the account, OIDC subject or Matrix user. MAS imports the provider’s stored 64-character lowercase-hex subject verbatim as localpart; it never lowercases an arbitrary subject or automatically links a collision. Root delegation remains future work. |
+| D5 | Approve only the sign-in the client core initiated. Stock MAS is available for development. The preferred future fallback is a MAS fork, with admin personal sessions a last resort. Both are documentation only. |
 
 ### 3.2 did-root-auth decisions that apply here
 
@@ -96,9 +96,9 @@ The SDK's SQLite store and the sign-in library's state, such as the current toke
 
 ### 4.3 Token renewal
 
-With MAS’s upstream login (sign-in integration spec §4.1), processes that share one device share one MAS session and use standard OAuth refresh. Only one process refreshes at a time; it stores the returned access/refresh pair atomically, including any rotated refresh token, and other processes reload it. Late responses cannot overwrite newer credentials. Recovery after a lost refresh response follows the pinned MAS/SDK behavior proven in P1-04; if the session cannot be recovered, obtain a fresh session through DID sign-in. A new session or reauthentication also uses DID sign-in. With the full personal-session fallback, processes renew through the sign-in library under did-root-auth §9.3. Neither client behavior bounds hostile access after removal; the selected profile must meet the server-enforced bound in the sign-in integration spec.
+With MAS’s upstream login (sign-in integration spec §4.1), processes that share one device share one MAS session and use standard OAuth refresh. Only one process refreshes at a time; it stores the returned access/refresh pair atomically, including any rotated refresh token, and other processes reload it. Late responses cannot overwrite newer credentials. Recovery after a lost refresh response follows the pinned MAS/SDK behavior proven in P1-04; if the session cannot be recovered, obtain a fresh session through DID sign-in. A new session or reauthentication also uses DID sign-in. Production also requires the server-enforced bound in the sign-in integration spec.
 
-**Decided (2026-11-24, operator clarification).** Ordinary SDK-managed MAS refresh may update its own running client. When the core must reload externally renewed credentials, prefer a controlled rebuild of the SDK client. Stop sync and release the old client’s store, restore the same session and device against the existing store, reattach listeners, and resume sync from the saved position. P1-04 verifies continuity, including encryption keys and pending work, with two processes.
+**Decided (2026-11-24, operator clarification).** The stock client coordinates MAS refresh across processes in the core. It uses a controlled rebuild of the SDK client when it loads a new credential generation. Stop sync and release the old client’s store, restore the same session and device against the existing store, reattach listeners, and resume sync from the saved position. P1-04 verifies continuity, including encryption keys and pending work, with two processes.
 
 ## 5. Trust settings
 
@@ -195,7 +195,6 @@ crates/
   ffi/            UniFFI bindings
   agent/          rmcp agent binary (§6)
   wake-gateway/   Matrix push gateway to agent hosts (§7)
-  did-login-integration/  fallback sign-in integration, compiled into did-login only if used (sign-in integration spec §4.2)
 hosts/            per-host wake-up adapters and setup text, e.g. the Muse hook script (§7)
 packages/npm/     npm distribution of the agent binary
 kotlin/           Gradle publishing of Kotlin bindings
@@ -207,26 +206,26 @@ docs/handoffs/    temporary handoffs to other repositories (§11)
 
 The Swift package lives at the repository root because Swift Package Manager requires it there; it references the framework attached to each GitHub release. Swift Package Manager clones the whole repository when resolving, which is slower but acceptable.
 
-**Proposed:** the core depends on did-root-auth's sign-in library, and the sign-in integration on did-root-auth's `did-login` crate, at exact versions, or at pinned git revisions until they are published.
+**Proposed:** the core depends on did-root-auth's sign-in library, and the deployment uses did-root-auth’s generic release image, at exact versions, or at pinned git revisions until they are published.
 
 ### 10.2 Upstream components
 
 | Component | Licence | How used |
 |---|---|---|
-| did-root-auth (`did-login`, sign-in library, conformance tests) | Open decision did-root-auth O4 | Pinned crate dependencies; the did-login image is built here, with the fallback integration compiled in only if it is used |
+| did-root-auth (provider and sign-in library) | Open decision did-root-auth O4 | Stock provider release build and native client dependency |
 | Synapse, MAS | AGPL-3.0 (or Element commercial) | Pinned, unmodified container images in the homeserver bundle, mirrored in the Matrix mirror (below) |
 | PostgreSQL | PostgreSQL licence | Shared by Synapse, MAS, and did-login with separate databases |
 | matrix-rust-sdk | Apache-2.0 | Pinned crate dependency |
 | Sygnal | Apache-2.0 | Pinned, for Apple push to the iOS app |
 | rmcp, UniFFI | Apache-2.0 / MPL-2.0 | Pinned crate dependencies |
 
-No forks in the MVP. The sign-in integration talks to Synapse and MAS only over their HTTP APIs, and the wake gateway only through standard Matrix push, so both are separate programs, not modifications of AGPL software. Conveying their binary images, even unmodified, requires the applicable AGPL notices and access to Corresponding Source under §6. If this project modifies Synapse or MAS for network use, §13 additionally requires offering the modified version’s Corresponding Source to its remote users.
+Unmodified MAS in the MVP. The deployment configures the upstream services. The shared client uses their published HTTP interfaces and the pinned consent-page behavior. Conveying their binary images, even unmodified, requires the applicable AGPL notices and access to Corresponding Source under §6. If this project modifies Synapse or MAS for network use, §13 additionally requires offering the modified version’s Corresponding Source to its remote users.
 
 **Proposed: how upstream is pinned.** Moved from did-root-auth §14.2 (did-root-auth D17).
 - **Container images** (Synapse, MAS, PostgreSQL, Sygnal, and the did-login image): pinned in `deploy/` by version and digest, so a moved tag cannot change what runs.
 - **Rust crates:** exact versions with `Cargo.lock` committed. **npm packages:** exact versions with `package-lock.json` committed.
 - **Configuration** (`homeserver.yaml`, MAS config) lives in `deploy/` and uses only settings upstream supports. It is not a modification.
-- **Upgrades:** each one is a pull request that bumps one pin and passes CI. MAS gets particular care because the sign-in integration depends on its admin API.
+- **Upgrades:** each one is a pull request that bumps one pin and passes CI. MAS upgrades rerun the consent, callback, refresh, logout and reset probes.
 
 **Upstream images.** A separately authorized MAS fork after an I1 failure is the exception described in D5. Pinning alone does not protect against upstream risk. Images can be deleted from a registry, repositories can move or disappear, and licences can change for later versions, as Synapse's did from Apache-2.0 to AGPL-3.0 in 2023. The project therefore keeps mirrors:
 
@@ -245,11 +244,11 @@ No forks in the MVP. The sign-in integration talks to Synapse and MAS only over 
 
 For each mirrored Synapse/MAS image digest, keep a release manifest identifying its exact source revision, matching Corresponding Source and build materials required by the licence, retained notices, and the source location made available to image recipients. Verify this in packaging before distribution (plan P3-10). Merely preserving a source repository without making the required source access available to recipients is insufficient. See the [MAS AGPL licence](https://github.com/element-hq/matrix-authentication-service/blob/v1.28.0/LICENSE), §§6 and 13.
 
-A mirror can become a fork at any time by committing a change on top of it. Forking is therefore deferred until it is needed: when a change this project requires is refused upstream (open decision O5 in the sign-in integration spec is the likeliest case), or when upstream stops shipping security fixes for the versions in use.
+Keep the release mirror unmodified. The preferred future fallback and its upstream contribution process are documented in sign-in integration §4.3.
 
 ### 10.3 Local environment
 
-**Proposed:** `deploy/local` brings up Synapse, MAS, PostgreSQL, did-login configured for the complete profile selected by I1 (sign-in integration spec §4), and an optional second homeserver for federation and audience tests, with one command and synthetic accounts. Synapse's database is created with the `C` locale. With the upstream login, did-login holds no MAS or Synapse credential. Only if the fallback integration is used are a MAS admin credential and any required Synapse admin credential issued, to did-login alone, and never shared with other services or clients. Moved from did-root-auth §14.3 (did-root-auth D17). The wake gateway joins it once its spec exists (§7).
+`deploy/local` starts Synapse, MAS, PostgreSQL and the generic did-login release on an isolated network. Synapse uses the `C` database locale. A second instance supports federation and audience checks. MAS is the only relying party registered with did-login. The provider holds its own operator and signing credentials. See the sign-in integration spec §8.
 
 ### 10.4 Production hosting
 
@@ -260,7 +259,7 @@ A mirror can become a fork at any time by committing a change on top of it. Fork
 | Homeserver bundle | Synapse, MAS, did-login, PostgreSQL, and a reverse proxy for TLS | Every homeserver operator, for example Wivity or another OMA3 member |
 | App-side services | Sygnal and the wake gateway | The publisher of an app or agent integration. Sygnal holds that app's Apple push credentials, and clients register pushers pointing at these services, so every homeserver sends that app's pushes to them. Homeserver operators do not run them unless they publish their own app. |
 
-With MAS's upstream login (sign-in integration spec §4.1), did-login holds no MAS or Synapse credential, its provider signing and subject-derivation secrets remain private (did-root-auth §7.12, §14.4). With the fallback integration (§4.2 there), it holds the MAS and any required Synapse admin credential, so it runs beside MAS, never as a separate hosted service, and its connections to MAS and Synapse's admin API stay on the private network. Either way, its database stays on the private network. The reverse proxy publishes did-login's signed client endpoints and its OAuth endpoints over HTTPS, at the `base_url` that discovery names (did-root-auth §7.2–§7.6, §7.10, §7.12), so devices anywhere can sign up and sign in, and MAS and clients can reach its authorization and token endpoints. It does not publish did-login's admin API (did-root-auth §7.9), MAS's admin API, or Synapse's admin endpoints. With `omatrust` signup enabled, it also reads an OMAChain RPC endpoint the operator configures; in the MVP it fetches nothing else from the internet (did-root-auth §7.2, §14.4).
+The provider holds its own signing keys, subject secret, operator credential and upstream client registration. It holds no MAS or Synapse admin credential.
 
 **Homeserver bundle: containers on any Linux VM.** The bundle is the same set of containers as `deploy/local` (§10.3), with production settings, run with Docker Compose. Any cloud or provider works (GCP, Azure, Hetzner, DigitalOcean, or on premises). An operator needs a domain, a VM, and one command, and one definition then covers development, CI, and production, with the pins and mirrors in §10.2 applying everywhere. Federation is delegated to port 443 through `/.well-known/matrix/server`, so no extra port is opened.
 
@@ -284,13 +283,13 @@ With MAS's upstream login (sign-in integration spec §4.1), did-login holds no M
 
 | Where | Change | Needed for |
 |---|---|---|
-| `did-root-auth` | Provide the client sign-in library (did-root-auth §9) and did-login's OpenID Provider endpoints (did-root-auth §7.12; its plan proves them early in P2B and completes them in P6A), at versions this repository can pin. Only if the fallback integration is used: did-login's integration interface (did-root-auth §7.1) and the integration conformance tests (did-root-auth §16). | Everything here |
+| `did-root-auth` | Provide the generic provider release image and native sign-in library. | Upstream sign-in and enrollment |
 | Matrix mirror | Mirror each Synapse and MAS version pinned here, unmodified, with its images (§10.2, D2). | The homeserver bundle |
 | This repository | Build the sign-in integration and the local Matrix environment (`docs/features/sign-in-integration/`). | Sign-in, and everything after it |
-| `mpas-companions-ios` | Apply `docs/handoffs/mpas-companions-ios.md` to the iOS specification, then delete that file. It covers the superseded key binding (did-root-auth D6), separate accounts (did-root-auth D2, D3), connections and standard verification (did-root-auth D12, D13, §8), adding a device (did-root-auth §7.4), token renewal in the app and its extension (§4.3), background signing (did-root-auth §7.3), and signing up with an admission token (did-root-auth D15, §7.2). | Client alignment |
-| `mpas-companions-ios` | Consume the shared core's Swift package and implement the Secure Enclave signer (§4.1, did-root-auth §9.1). | iOS messaging |
+| `native app` | Apply `docs/handoffs/native-app.md` to the iOS specification, then delete that file. It covers the superseded key binding (did-root-auth D6), separate accounts (did-root-auth D2, D3), connections and standard verification (did-root-auth D12, D13, §8), adding a device (did-root-auth §7.4), token renewal in the app and its extension (§4.3), background signing (did-root-auth §7.3), and signing up with an admission token (did-root-auth D15, §7.2). | Client alignment |
+| `native app` | Consume the shared core's Swift package and implement the Secure Enclave signer (§4.1, did-root-auth §9.1). | iOS messaging |
 | This repository | Write the agent client's spec and plan in `docs/features/agent-client/`, from its research notes. | Agent client |
-| `mpas` | Define MPAS setup-synchronization message types on the control-message convention (`docs/features/agent-client/research.md` §10), using the existing maintainer-plugin schema. | Setup after connecting |
+| the consuming application | Define application setup-synchronization message types on the control-message convention (`docs/features/agent-client/research.md` §10), using the existing maintainer-plugin schema. | Setup after connecting |
 | Muse, Dots, Grok environments | Prove each wake-up mechanism (`docs/features/agent-client/research.md` §7). | Agent wake-up |
 
 ## 12. Open decisions
@@ -308,7 +307,6 @@ These are did-chat's own open decisions (D1). O6, O8, and O9 kept the numbers th
 - Sign-In with Key (SIWK), the sign-in protocol: `did-root-auth/specs/sign-in-with-key.md`.
 - Sign-in specification: `did-root-auth/docs/features/mvp/spec.md`, which records how did-login implements SIWK.
 - Sign-in integration: [../sign-in-integration/spec.md](../sign-in-integration/spec.md).
-- iOS client specification: `mpas-companions-ios/docs/features/mvp/spec.md` (§9 messaging).
 - matrix-rust-sdk: `matrix-org/matrix-rust-sdk` (`matrix-sdk-0.19.1`).
 - Synapse source and documentation: `element-hq/synapse`: `push/httppusher.py`, `docs/message_retention_policies.md`.
 - Sygnal: `matrix-org/sygnal`.

@@ -1,4 +1,4 @@
-"""Qualify both profiles using one isolated project, including a repeated startup."""
+"""Qualify the stock MAS profile using one isolated project, including a repeated startup."""
 import json
 import os
 import re
@@ -24,8 +24,8 @@ def output(*args):
     return subprocess.check_output(compose+list(args),env=env,text=True).strip()
 
 
-def run(action, *options, check=True):
-    return subprocess.run([stack,action,"--feasibility",*options],env=env,check=check)
+def run(action, *options, check=True, input=None):
+    return subprocess.run([stack,action,"--feasibility",*options],env=env,check=check,input=input)
 
 
 try:
@@ -42,7 +42,9 @@ try:
     assert mas["passwords"]["enabled"] is False and mas["account"]["password_registration_enabled"] is False
     print("I1-01–03 passed",flush=True)
     results = [run("probe","--suite",suite,check=False).returncode
-               for suite in ("personal","oidc","reset-window")]
+               for suite in ("oidc","reset-window")]
+    from compatibility import check
+    check(state, run, output)
 finally:
     run("clean")
 raise SystemExit(next((code for code in results if code),0))

@@ -10,13 +10,13 @@ tag=secrets.token_hex(4)
 names=["fed-a-"+tag,"fed-b-"+tag]
 sites=[n+".siwk.test" for n in names]
 net="didchat-peers-"+tag
-states=[Path(".local/personal-"+n).resolve() for n in names]
+states=[Path(".local/oidc-"+n).resolve() for n in names]
 def run(cmd,**kwargs):
     return subprocess.run(cmd,check=True,**kwargs)
 def stack(i,action):
     run(["deploy/local/stack",action],env=dict(os.environ,DID_CHAT_STACK_INSTANCE=names[i],DID_CHAT_STACK_PORT=ports[i]))
 def container(i,service):
-    return "didchat-personal-"+names[i]+"-"+service+"-1"
+    return "didchat-oidc-"+names[i]+"-"+service+"-1"
 ports=[]
 for _ in names:
     with socket.socket() as sock:

@@ -4,7 +4,7 @@
 
 Labels keep the meanings of MVP §2. **Proposed** here means a candidate design for that future spec. Facts marked **Verified** were checked at the versions or on the dates given.
 
-The iOS app's share of the same material is in `docs/handoffs/mpas-companions-ios.md`.
+The iOS app's share of the same material is in `docs/handoffs/native-app.md`.
 
 ## 1. Binary and modes
 
@@ -89,19 +89,7 @@ All message content returned to the agent is marked as untrusted data. The agent
 
 ## 6. Token renewal across processes
 
-**Applies only with the fallback integration** (sign-in integration spec §4.2). With MAS's upstream login, the main path, processes share one MAS session and keep it as sign-in integration O16 decides (MVP §4.3); nothing in this section applies.
-
-did-root-auth §9.3 states the requirement: each login revokes the device's previous token, so processes sharing one device must renew one at a time. **Proposed** design: the sign-in library (did-root-auth §9) renews through a lease in the shared store.
-
-- The current token, its expiry, and a lease record live in the shared store. Every process reads the token from there instead of keeping its own.
-- A process whose token is near expiry, or that gets `M_UNKNOWN_TOKEN`, first rereads the stored token. If a different token is stored, another process has renewed; it uses that one.
-- Otherwise it takes the renewal lease in one store transaction, which succeeds only if the lease is free or expired. The lease records the holder, an expiry longer than did-login's request timeout (default 60 seconds), and an epoch number that increases with every new lease.
-- Only the lease holder calls `/login`. Other processes wait until the stored token changes or the lease expires, then reread it.
-- The holder stores the new token only if it still holds the lease with the same epoch, then releases the lease. A response that arrives after the lease expired is discarded, so a late response never overwrites a newer token.
-- A lost or discarded response can leave the server with a token no process has. The stored token then fails with `M_UNKNOWN_TOKEN`, and one more leased renewal fixes it. A process that crashes while holding the lease delays renewal only until the lease expires.
-- A process renews only when the stored token is the one that failed or is near expiry, and failed renewals back off exponentially from 5 seconds to 5 minutes. Processes therefore cannot set off each other's renewals in a loop.
-
-On iOS, the app and its Notification Service Extension follow these rules. On Muse, `did-chat wait` and a woken worker's commands are separate processes that can need a token at the same moment; this is the main case the lease exists for.
+Processes share one MAS refresh operation and atomically persist its rotated tokens under the MVP session contract (§4.3).
 
 ## 7. Wake-up
 
@@ -127,7 +115,7 @@ Setup picks a tested mechanism for the agent's host; the user never chooses a tr
 | OpenClaw | A did-chat channel plugin using listener mode, or a login provider for OpenClaw's existing Matrix plugin. | **Later.** Check OpenClaw's plugin API first. |
 | Any MCP host | MCP mode only. Messages wait until the agent's next tool call. | Works without wake-up. |
 
-MPAS's configurable Action request timeout is separate from any host's process or tool time limits. No universal connection time limit is assumed.
+application's configurable Action request timeout is separate from any host's process or tool time limits. No universal connection time limit is assumed.
 
 ## 8. Hook-driven hosts (Muse)
 
@@ -214,7 +202,7 @@ Each state acknowledgment is sent with an idempotency key derived from the messa
 
 The authoritative current configuration and reconciliation state live in each application's own storage, outside chat history, so recovery works after missed or expired messages and offline periods: on reconnect, the recipient asks for the current revision.
 
-did-chat defines only the envelope and state machine. Products define their own message types and payloads. MPAS setup synchronization (service URLs, Maintainer and Vault references, capability bridge configuration, Vault rotation) is defined by MPAS and must keep the existing maintainer-plugin schema (MVP §11).
+did-chat defines only the envelope and state machine. Products define their own message types and payloads. application setup synchronization (service URLs, Maintainer and Vault references, capability bridge configuration, Vault rotation) is defined by application and must keep the existing maintainer-plugin schema (MVP §11).
 
 ## 11. Candidate test scenarios
 

@@ -26,11 +26,6 @@ require(sdk["req"] == "=0.19.1" and sdk["source"] == "registry+https://github.co
         "P0-03: matrix-sdk pin differs from the specification")
 sign_in=next(d for d in core["dependencies"] if d["name"]=="did-login-client")
 require(sign_in["req"]=="=0.1.0" and sign_in["path"].endswith("/did-root-auth/crates/did-login-client"),"P1-12: sign-in library pin differs")
-integration = next(p for p in metadata["packages"] if p["name"] == "did-chat-integration")
-for name, suffix in [("did-login", "crates/did-login"), ("integration-conformance", "conformance/integration")]:
-    dep = next(d for d in integration["dependencies"] if d["name"] == name)
-    require(dep["req"] == "=0.1.0" and dep["path"].endswith("/did-root-auth/" + suffix),
-            f"I2: {name} pin differs")
 rustc = run("rustc", "--version", capture_output=True, text=True).stdout.split()[1]
 require(rustc == "1.100.0" and 'channel = "1.100.0"' in Path("rust-toolchain.toml").read_text(),
         "P0-03: Rust toolchain differs from pin")
