@@ -1,5 +1,8 @@
 # did-chat — MVP implementation plan
 
+The stock MAS cutover is gated by the [reopened sign-in I1 tests and break-glass decision](../sign-in-integration/plan.md#3-i1--local-matrix-environment-and-feasibility-gates). Existing client and stack completion records apply to the profile they tested.
+
+
 Date: 2026-11-21. Moved from did-root-auth's plan (its P7 crypto-store test and P9 bindings and packaging) when messaging was separated from sign-in (did-root-auth D16), and extended to cover every requirement in [spec.md](spec.md). Updated on 2026-11-22 for did-root-auth D17: its Matrix reference-client tests joined P1, and the sign-in integration has its own plan. Updated 2026-11-24 for the selected complete deployment profile, standard refresh, stable account identity and source-distribution checks (D3, D4).
 Status: See the completion record for local validation and external gates.
 
@@ -158,4 +161,4 @@ Connections are client conventions (spec §8), so the core does not implement th
 | P0 | code_complete | 2026-11-24, macOS arm64, Rust 1.100.0. `scripts/check ci --phase P0` passed P0-01–05 with actionlint 1.7.7 and Gitleaks 8.30.1. Also ran `scripts/check build`, `scripts/check fmt`, and `scripts/check lint` in a fresh source-only copy with an empty target directory (unborn branch). Cargo.lock resolves matrix-sdk 0.19.1. Local evidence only. |
 | P1 | code_complete | `scripts/check ci --phase P1` passed the native two-process, three-account SDK suite and all three discovery refusals. [Client evidence](client-evidence.md). |
 | P2 | code_complete | `scripts/check ci --phase P2` generated and compiled both native consumers. The root Swift package linked the local XCFramework and executed the consumer. The Kotlin JAR contains the Apple Silicon native library. [Package results and local checksums](client-evidence.md#native-packages). |
-| P3 | blocked | `scripts/check stack --phase P3` passed production-definition HTTPS signup/renewal, delegation, genuine two-server federation, purge measurement, source download/verification and the separate Sygnal smoke. `scripts/check mirror --phase P3` returned 77. P3-01 requires the project mirror and mirrored did-login digest. [Deployment evidence](deployment-evidence.md). |
+| P3 | blocked | The 2026-11-28 P3 stack rerun passed with explicit break-glass selection, including rejection of an implicit selection. `scripts/check stack --phase P3` passed production-definition HTTPS signup/renewal, delegation, genuine two-server federation, purge measurement, source download/verification and the separate Sygnal smoke. `scripts/check mirror --phase P3` returned 77. P3-01 requires the project mirror and mirrored did-login digest. [Deployment evidence](deployment-evidence.md). |

@@ -1,0 +1,11 @@
+# Isolated I1 test identity controls. The packaged provider never mounts these.
+services:
+  op:
+    volumes:
+      - ${STATE}/enrollments:/enrollments:ro
+  probe:
+    volumes:
+      - ./oidc_probe.py:/probes/oidc_probe.py:ro
+      - ./consent.py:/probes/consent.py:ro
+      - ${STATE}/enrollments:/enrollments
+      - ${STATE}/op/rsa.pem:/fixture-only/op-signing.pem:ro

@@ -10,6 +10,8 @@ Back up the three PostgreSQL databases, provider-private volume (subject generat
 
 ## Rendering the homeserver definition
 
+The renderer currently packages only the complete personal-session profile. An operator must select it explicitly because did-login will hold MAS and Synapse admin credentials. Stock MAS cutover is blocked by the [I1 results](../docs/features/sign-in-integration/i1-stock-mas.md). The flag selects a deployment before account creation. A transition for an existing population requires separate continuity and restore evidence.
+
 Prepare a private settings directory, accessible only to the operator and the named service containers. The following files are inputs. Generate per-deployment credentials using supported service tooling.
 
 | Directory | Contents |
@@ -24,7 +26,7 @@ Set `SERVER_NAME`, `DISCOVERY_NAMESPACE`, `FEDERATION_MEMBERS` (comma separated)
 
 ```sh
 deploy/package-source .local/recipient-source
-deploy/render --private-settings "$PRIVATE_SETTINGS" --source-dir .local/recipient-source --output .local/bundle
+deploy/render --break-glass-personal-sessions --private-settings "$PRIVATE_SETTINGS" --source-dir .local/recipient-source --output .local/bundle
 docker compose --env-file .local/bundle/compose.env -f deploy/compose.yaml config --quiet
 ```
 

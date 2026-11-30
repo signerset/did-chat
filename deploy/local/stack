@@ -17,7 +17,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("action", choices=["up", "stop", "clean", "probe", "prepare", "image"])
 parser.add_argument("--feasibility",action="store_true",help="use the isolated I1 probes")
 parser.add_argument("--second", action="store_true")
-parser.add_argument("--suite", choices=["ready", "personal", "oidc"], default="ready")
+parser.add_argument("--suite", choices=["ready", "personal", "oidc", "reset-window"], default="ready")
 args = parser.parse_args()
 instance = os.environ.get("DID_CHAT_STACK_INSTANCE","two" if args.second else "one")
 if not re.fullmatch("[a-z0-9][a-z0-9-]{0,38}",instance):parser.error("invalid local stack name")
@@ -29,7 +29,9 @@ client = "01J00000000000000000000003"
 env = dict(os.environ, STATE=str(state), LOCAL_UID=str(os.getuid()), LOCAL_GID=str(os.getgid()),
            SITE=site, PROVIDER_IMAGE="didchat-provider:"+instance,LOCAL_PORT=os.environ.get("DID_CHAT_STACK_PORT",("18444" if args.second else "18443") if args.feasibility else ("18544" if args.second else "18543")))
 compose = ["docker", "compose", "-f", str(here / "compose.yaml"), "-p", ("didchat-i1-" if args.feasibility else "didchat-personal-") + instance]
-if not args.feasibility:
+if args.feasibility:
+    compose.extend(["-f", str(here/"compose.feasibility.yaml")])
+else:
     compose.extend(["-f",str(here/"compose.personal.yaml")])
 
 def run(*command, **kwargs):
@@ -83,12 +85,17 @@ def create(stage):
         "enable_registration":False,"password_config":{"enabled":False}})
     listener = lambda port, resources: {"name":str(port),"binds":[{"address":f"0.0.0.0:{port}"}],
                                         "resources":[{"name":r} for r in resources]}
+    public = listener(8080,["discovery","human","oauth","compat","graphql"])
+    if args.feasibility:
+        (stage/"enrollments").mkdir()
+        public["resources"][-1]["undocumented_oauth2_access"] = True
     save("mas/mas.json", {"http":{"public_base":f"https://mas.{site}/","listeners":[
-        listener(8080,["discovery","human","oauth","compat","graphql"]),listener(8081,["adminapi","health"])]},
+        public,listener(8081,["adminapi","health"])]},
         "database":{"uri":f"postgresql://mas:{db['mas']}@postgres/mas?sslmode=disable"},
         "matrix":{"kind":"synapse","homeserver":site,"endpoint":"http://synapse:8008","secret":shared},
         "secrets":{"encryption":secret(),"keys":[{"kid":"local","key_file":"/config/rsa.pem"}]},
         "passwords":{"enabled":False},"account":{"password_registration_enabled":False},
+        **({"experimental":{"access_token_ttl":60}} if args.feasibility else {}),
         "policy":{"data":{"admin_clients":[admin]}},
         "clients":[{"client_id":admin,"client_auth_method":"client_secret_basic","client_secret":admin_secret},
                    {"client_id":client,"client_auth_method":"none","redirect_uris":["http://127.0.0.1:8877/cb"]}],
@@ -99,9 +106,17 @@ def create(stage):
                               "displayname":{"action":"force","template":"{{ user.preferred_username }}"},"email":{"action":"ignore"}}}]}})
     blocks = []
     for host, upstream in [("mas","mas:8080"), ("matrix","synapse:8008"), ("op","op:8090")]:
+        logout_route = ""
+        if args.feasibility and host == "mas":
+            logout_route = f"""location = /upstream/backchannel-logout/{provider} {{
+              if ($http_x_i1_delivery = "withhold") {{ return 503; }}
+              proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https;
+              proxy_pass http://{upstream};
+            }}"""
         blocks.append(f"""server {{
           listen 443 ssl; server_name {host}.{site};
           ssl_certificate /config/cert.pem; ssl_certificate_key /config/key.pem;
+          {logout_route}
           location ~ ^/(?:_synapse/admin|api/admin) {{ return 404; }}
           location / {{ proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https;
                         proxy_pass http://{upstream}; }}
@@ -149,7 +164,9 @@ if args.action in ("up","prepare","image"):
             run(*compose,"exec","-T","op","/usr/local/bin/did-chat-login","bootstrap-local-operator")
         print("Full personal-session provider ready at "+env["PROVIDER_IMAGE"])
 elif args.action == "probe":
-    run(*compose,"run","--rm","--no-deps","probe",args.suite)
+    if args.suite in ("oidc","reset-window") and not args.feasibility:
+        parser.error("OIDC probes require --feasibility")
+    raise SystemExit(subprocess.run(compose+["run","--rm","--no-deps","probe",args.suite],env=env).returncode)
 elif args.action == "stop":
     run(*compose,"stop")
 else:

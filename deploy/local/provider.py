@@ -1,8 +1,9 @@
-"""Disposable OIDC peer for I1. Exactly one public test identity and one MAS client."""
+"""Disposable OIDC peer for I1. Synthetic identities isolated by probe run and one fixed MAS client."""
 import base64
 import hashlib
 import hmac
 import json
+import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import secrets
@@ -55,8 +56,14 @@ class Handler(BaseHTTPRequestHandler):
             if any(q.get(k)!=[v] for k,v in {"response_type":"code","client_id":cfg["client_id"],
                 "redirect_uri":cfg["redirect"],"code_challenge_method":"S256"}.items()) or not all(len(q.get(k,[]))==1 for k in ("state","code_challenge")):
                 return self.reply({"error":"invalid_request"},400)
+            enrollment = self.headers.get("X-I1-Enrollment", "fixtureenrollment")
+            account = self.headers.get("X-I1-Account", "fixtureaccount")
+            if not re.fullmatch(r"[a-z0-9]{1,64}", account) or not re.fullmatch(r"[a-z0-9]{1,64}", enrollment):
+                return self.reply({"error":"invalid_request"},400)
+            if (Path("/enrollments") / enrollment).exists() or (Path("/enrollments") / (account + ".locked")).exists():
+                return self.reply({"error":"access_denied"},403)
             code=secrets.token_urlsafe(32)
-            codes[code]=(q,int(time.time())+60)
+            codes[code]=(q,int(time.time())+60,enrollment,account)
             self.send_response(302)
             self.send_header("Location",cfg["redirect"]+"?"+urlencode({"code":code,"state":q["state"][0],"iss":issuer}))
             self.end_headers()
@@ -68,12 +75,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path!="/token" or not hmac.compare_digest(self.headers.get("Authorization",""),"Basic "+auth):
             return self.reply({"error":"invalid_client"},401)
         body=parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
-        q,deadline=codes.pop(body.get("code",[""])[0],({},0))
+        q,deadline,enrollment,account=codes.pop(body.get("code",[""])[0],({},0,"",""))
         now=int(time.time())
         if deadline < now or body.get("grant_type")!=["authorization_code"] or body.get("redirect_uri")!=[cfg["redirect"]] or q.get("code_challenge") != [b64(hashlib.sha256(body.get("code_verifier",[""])[0].encode()).digest())]:
             return self.reply({"error":"invalid_grant"},400)
-        claims={"iss":issuer,"sub":hashlib.sha256(b"I1 fixture account").hexdigest(),"aud":cfg["client_id"],
-                "iat":now,"exp":now+120,"auth_time":now,"sid":"fixture-enrollment","preferred_username":"Example"}
+        claims={"iss":issuer,"sub":hashlib.sha256(account.encode()).hexdigest(),"aud":cfg["client_id"],
+                "iat":now,"exp":now+120,"auth_time":now,"sid":enrollment,"preferred_username":"Example"}
         if "nonce" in q:
             claims["nonce"]=q["nonce"][0]
         self.reply({"id_token":jwt(claims),"access_token":secrets.token_urlsafe(32),"expires_in":120,"token_type":"Bearer"})

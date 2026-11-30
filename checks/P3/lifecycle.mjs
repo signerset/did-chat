@@ -42,6 +42,12 @@ async function signed(path,type,fields){
   const message=wire(key,'/did-root-auth/v1/'+path,{version:'1',type,audience:issuer,did:key.did,...fields});
   return ok(await call(op,message.path,{method:'POST',...message}));
 }
+const invalidName = wire(key, '/did-root-auth/v1/register', {
+  version:'1', type:'RegisterRequest', audience:issuer, did:key.did, admission, username:'Uppercase'
+});
+const refused = await call(op, invalidName.path, {method:'POST', ...invalidName});
+assert.equal(refused.status, 400);
+assert.equal(refused.value.error, 'invalid_request');
 const first=await signed('register','RegisterRequest',{admission});
 const session=await signed('login','LoginRequest',{account_id:key.did});
 assert.equal(first.user_id,session.user_id);assert.equal(first.device_id,session.device_id);

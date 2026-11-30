@@ -1,6 +1,6 @@
 # did-chat — MVP specification
 
-Status: first draft for review. Nothing in this repository is implemented yet.
+Status: Local implementation and evidence exist for the personal-session profile. The preferred stock MAS cutover is blocked at sign-in I1.
 Repository: `signerset/did-chat`.
 Date: 2026-11-21. These sections were written from 2026-11-04 in the sign-in repository, then also named did-chat, and moved here when messaging was separated from sign-in (did-root-auth D16). The Matrix sign-in integration and the local Matrix environment followed on 2026-11-22 (did-root-auth D17); the integration has its own spec in `docs/features/sign-in-integration/`. Updated 2026-11-24 for complete sign-in profiles, standard MAS refresh, stable DID-derived identity and mirror source obligations (D3, D4).
 
@@ -50,6 +50,7 @@ did-chat numbers its own decisions and open decisions (D1). A number written wit
 | D2 | (2026-11-24) A deployment draws on three repositories: did-root-auth for sign-in, a mirror of Synapse and MAS kept unmodified, and this repository, which deploys and configures them and holds the client code (§1). Sign-in with a key is enabled on the server by configuration only on the preferred profile; the full fallback compiles in the integration. The mirror becomes a fork only when §10.2’s conditions are met. |
 | D3 | (2026-11-24) I1 selects one complete sign-in profile before users exist: preferred upstream OIDC with standard MAS refresh and no admin integration, or the full personal-session fallback. A finite server-enforced removal bound and headless reset must be demonstrated for the selected profile. Client disposal of refresh tokens/cookies is not revocation; a reset-only hybrid is outside this MVP. |
 | D4 | (2026-11-24) did-root-auth’s permanent account ID is the original canonical signup DID (its D26). Authorized replacement keys change credentials, not the account, OIDC subject or Matrix user. MAS imports the provider’s stored 64-character lowercase-hex subject verbatim as localpart; it never lowercases an arbitrary subject or automatically links a collision. Root delegation remains future work. |
+| D5 | (2026-11-28) OxRunner may approve only its own bound authorization at the trusted MAS. Stock MAS must pass the revocation and owner reset tests in sign-in I1 before cutover. A mandatory failure triggers a decision between patching MAS and explicitly deploying the complete personal-session integration as break-glass. |
 
 ### 3.2 did-root-auth decisions that apply here
 
@@ -227,7 +228,7 @@ No forks in the MVP. The sign-in integration talks to Synapse and MAS only over 
 - **Configuration** (`homeserver.yaml`, MAS config) lives in `deploy/` and uses only settings upstream supports. It is not a modification.
 - **Upgrades:** each one is a pull request that bumps one pin and passes CI. MAS gets particular care because the sign-in integration depends on its admin API.
 
-**Proposed: mirror, don't fork.** Pinning alone does not protect against upstream risk. Images can be deleted from a registry, repositories can move or disappear, and licences can change for later versions, as Synapse's did from Apache-2.0 to AGPL-3.0 in 2023. The project therefore keeps mirrors:
+**Upstream images.** A separately authorized MAS fork after an I1 failure is the exception described in D5. Pinning alone does not protect against upstream risk. Images can be deleted from a registry, repositories can move or disappear, and licences can change for later versions, as Synapse's did from Apache-2.0 to AGPL-3.0 in 2023. The project therefore keeps mirrors:
 
 - **Images:** each pinned image is copied into the project's own container registry, and deployments pull from there.
 - **Source:** the Synapse and MAS source is mirrored at each pinned version, with no changes, in the project's Matrix mirror (D2). Upstream keeps Synapse and MAS in separate repositories, so the mirror may be two repositories.

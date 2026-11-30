@@ -1,6 +1,5 @@
 """I1 probes exercise the pinned peers through their HTTP interfaces."""
 import base64
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -55,12 +54,14 @@ def wait_rejection(url, headers, limit):
 
 def personal():
     cfg=call("GET",mas+"/.well-known/openid-configuration").json()
-    service_token=call("POST",cfg["token_endpoint"],auth=(client["client_id"],client["client_secret"]),
-        data={"grant_type":"client_credentials","scope":"urn:mas:admin"}).json()["access_token"]
-    auth={"Authorization":"Bearer "+service_token}
+    def admin_auth():
+        # Token/cache measurements can outlive the fixture management token.
+        token=call("POST",cfg["token_endpoint"],auth=(client["client_id"],client["client_secret"]),
+                   data={"grant_type":"client_credentials","scope":"urn:mas:admin"}).json()["access_token"]
+        return {"Authorization":"Bearer "+token}
     admin="http://mas:8081/api/admin/v1"
     def add(path, data):
-        return call("POST",admin+path,json=data,headers=auth,expected=(200,201)).json()["data"]
+        return call("POST",admin+path,json=data,headers=admin_auth(),expected=(200,201)).json()["data"]
     username="probe"+secrets.token_hex(5)
     user=add("/users",{"username":username})
     device="I1"+secrets.token_hex(6).upper()
@@ -79,9 +80,9 @@ def personal():
     message={"msgtype":"m.text","body":"I1"}
     event=call("PUT",send_url,json=message,headers=bearer).json()["event_id"]
     print("I1-05 sync, keys, createRoom, send passed",flush=True)
-    found=call("GET",admin+"/users/by-username/"+username,headers=auth).json()["data"]
+    found=call("GET",admin+"/users/by-username/"+username,headers=admin_auth()).json()["data"]
     assert found["id"]==user["id"]
-    sessions=call("GET",admin+"/personal-sessions",params={"filter[actor_user]":user["id"],"filter[scope]":"urn:matrix:client:device:"+device},headers=auth).json()["data"]
+    sessions=call("GET",admin+"/personal-sessions",params={"filter[actor_user]":user["id"],"filter[scope]":"urn:matrix:client:device:"+device},headers=admin_auth()).json()["data"]
     assert [s["id"] for s in sessions]==[personal["id"]] and device in sessions[0]["attributes"]["scope"]
     print("I1-09 account and device-scoped session lookup passed",flush=True)
     resource="/personal-sessions/"+personal["id"]
@@ -113,7 +114,7 @@ def personal():
     retained={"Authorization":"Bearer "+short["attributes"]["access_token"]}
     call("GET",api+"/account/whoami",headers=retained)
     expired=wait_rejection(api+"/account/whoami",retained,128)
-    call("POST",admin+resource+"/revoke",headers=auth,json={},expected=(200,204))
+    call("POST",admin+resource+"/revoke",headers=admin_auth(),json={},expected=(200,204))
     device_url="http://synapse:8008/_synapse/admin/v2/users/"+me["user_id"]+"/devices/"+device
     separate_delete=call("GET",device_url,headers=syn_admin,expected=(200,404)).status_code==200
     if separate_delete:
@@ -125,43 +126,16 @@ def personal():
     lock_session=add("/personal-sessions",{"actor_user_id":user["id"],"scope":scope,"expires_in":160,"human_name":"I1 lock"})
     lock_token={"Authorization":"Bearer "+lock_session["attributes"]["access_token"]}
     call("GET",api+"/account/whoami",headers=lock_token)
-    call("POST",admin+"/users/"+user["id"]+"/lock",headers=auth,json={})
+    call("POST",admin+"/users/"+user["id"]+"/lock",headers=admin_auth(),json={})
     regenerate=call("POST",admin+"/personal-sessions/"+lock_session["id"]+"/regenerate",
-        headers=auth,json={"expires_in":160},expected=(201,400,403,422))
+        headers=admin_auth(),json={"expires_in":160},expected=(201,400,403,422))
     after_lock=call("GET",api+"/account/whoami",headers=lock_token,expected=(200,401,403))
     print(f"I1-10 after lock: whoami HTTP {after_lock.status_code}; regeneration HTTP {regenerate.status_code}",flush=True)
     if after_lock.status_code==200 or regenerate.status_code==201:
         print("Approval mode unavailable for this integration",flush=True)
 
-def oidc():
-    cfg=call("GET",mas+"/.well-known/openid-configuration").json()
-    verifier=secrets.token_urlsafe(36)
-    challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    callback="http://127.0.0.1:8877/cb"
-    state=secrets.token_urlsafe(20)
-    params={"response_type":"code","scope":"openid urn:matrix:client:api:* urn:matrix:client:device:I1PROBE",
-        "redirect_uri":callback,"client_id":client["native"],"state":state,"code_challenge":challenge,"code_challenge_method":"S256"}
-    from urllib.parse import urlencode, urljoin, parse_qs
-    url=cfg["authorization_endpoint"]+"?"+urlencode(params)
-    for _ in range(15):
-        target=urlsplit(url)
-        if target._replace(query="",fragment="").geturl()==callback:
-            q=parse_qs(target.query)
-            assert not target.fragment and q.get("state")==[state] and len(q.get("code",[]))==1
-            tokens=call("POST",cfg["token_endpoint"],data={"client_id":client["native"],"grant_type":"authorization_code",
-                "code_verifier":verifier,"redirect_uri":callback,"code":q["code"][0]}).json()
-            call("GET",matrix+"/_matrix/client/v3/account/whoami",headers={"Authorization":"Bearer "+tokens["access_token"]})
-            print("Headless initial MAS login reached whoami")
-            return
-        if target.scheme!="https" or target.netloc not in (urlsplit(mas).netloc,urlsplit(op).netloc):
-            raise RuntimeError("unexpected redirect target")
-        res=session.get(url,timeout=12,allow_redirects=False)
-        # The URL query and response body may contain credentials.
-        page=target.path.split("/")[1:3] if target.path.startswith("/upstream/") else target.path.split("/")[1:2]
-        print("I1-12",target.hostname,"/"+"/".join(page),res.status_code,flush=True)
-        if res.status_code not in (301,302,303,307,308):
-            raise RuntimeError("redirect-only login stopped before the registered callback")
-        url=urljoin(url,res.headers["Location"])
-    raise RuntimeError("redirect limit")
+def oidc(expiry_only=False):
+    from oidc_probe import exercise
+    exercise(site, client["native"], device_keys, expiry_only=expiry_only)
 
-{"ready":ready,"personal":personal,"oidc":oidc}[sys.argv[1]]()
+{"ready":ready,"personal":personal,"oidc":oidc,"reset-window":lambda: oidc(True)}[sys.argv[1]]()

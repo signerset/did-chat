@@ -10,6 +10,8 @@ On 2026-11-24, `scripts/check stack --phase P3` started the production Compose d
 
 The separate Sygnal Compose smoke loaded the private APNs configuration and correctly rejected an unconfigured application identifier over the local Matrix push API. No notification was sent. `scripts/check mirror --phase P3` returned 77 with no operator mirror configured.
 
+On 2026-11-28, `scripts/check stack --phase P3` passed again using the cached, checksum-verified source archives and the local break-glass image. The renderer rejected an implicit personal-session selection; the explicitly selected bundle passed the deployment and Sygnal checks. The final P3 run also returned `400 invalid_request` for an unsupported Matrix username and then accepted the same admission for a valid signup. The mirror gate is still pending.
+
 ## P3-06 retention
 
 The production definition set a fifteen-second window and two-second purge interval. A disposable room contained two timeline messages and an uploaded media object. A to-device event was left unconsumed. A pre-purge PostgreSQL dump included the earlier timeline event.

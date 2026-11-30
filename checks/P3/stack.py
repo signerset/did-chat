@@ -30,6 +30,9 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
     compose = ["docker","compose","-p","didchat-"+instance,"--env-file",str(output/"compose.env"),"-f","deploy/compose.yaml"]
     render = ["deploy/render","--private-settings",private,"--output",output,"--source-dir",source,"--local-images"]
     try:
+        refused = subprocess.run(render, env=env, capture_output=True)
+        assert refused.returncode and b"requires --break-glass-personal-sessions" in refused.stderr
+        render.append("--break-glass-personal-sessions")
         run(["deploy/local/stack","image"])
         env["DID_LOGIN_IMAGE"] = (private/"image-pin").read_text()
         cache = os.environ.get("DID_CHAT_SOURCE_CACHE")

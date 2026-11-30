@@ -1,7 +1,7 @@
 # did-chat — Sign-in integration implementation plan
 
 Date: 2026-11-22. Moved from did-root-auth's plan (its Matrix stack and feasibility gate, P1, and the Matrix parts of P3 to P8) when the Matrix integration moved here (did-root-auth D17), and extended to cover every requirement in [spec.md](spec.md). Revised the same day for did-root-auth D18: MAS's upstream login first, personal sessions as the fallback. Revised on 2026-11-24 for Sign-In with Key (did-root-auth D20–D24): the core's callback, MAS's session bound after a lost logout, stable subjects, and the `client_id` check. The same-day follow-up makes gates conditional on the complete selected profile and tests retained-credential revocation, canonical signup-DID account continuity, and query/fragment callbacks.
-Status: I1 selected the full personal-session profile on 2026-11-24. See the local probe evidence.
+Status: The 2026-11-24 run qualified the full personal-session profile. On 2026-11-28 I1 reopened for stock MAS. Personal sessions are available only as an explicit operator break-glass decision. The earlier I2 results cover that profile only. I3 remains outstanding.
 
 ## 1. Scope and stopping point
 
@@ -21,7 +21,7 @@ The MVP plan's P1 (shared client core) depends on I2, and its P3 (deployment) on
 
 ## 3. I1 — Local Matrix environment and feasibility gates
 
-**Dependencies:** MVP P0. **Status:** `code_complete`. Moved from did-root-auth's P1.
+**Dependencies:** MVP P0. **Status:** see the completion record for each profile. Moved from did-root-auth's P1.
 
 **Entry:** local container runtime available; no cloud credentials required.
 
@@ -47,24 +47,37 @@ The MVP plan's P1 (shared client core) depends on I2, and its P3 (deployment) on
 | I1-09 | The admin API finds a user by username and lists the user's personal sessions with their scopes. §4 | CI |
 | I1-10 | A locked MAS user's existing token is rejected and its regeneration refused. The result decides O7. §4 | CI |
 | I1-11 | Synapse's `_allow_cross_signing_replacement_without_uia` admin endpoint works with the credential did-login would hold for the fallback; record which credential and scope it needs. §6 | CI |
-| I1-12 | **Feasibility gate (§4.1):** with the stand-in provider as MAS's only upstream and password login disabled, a client following redirects itself signs in a new user and then a returning user with no MAS page, and the MAS token works for `whoami`, sync, device-key upload, room creation, and sending. AC-2 | CI |
+| I1-12 | **Feasibility gate (§4.1):** with the stand-in provider as MAS's only upstream and password login disabled, OxRunner signs in a new and a returning user headlessly, approving only the pinned MAS consent form for the authorization it started (see below), and the MAS token works for `whoami`, sync, device-key upload, room creation, and sending. AC-2 | CI |
 | I1-13 | A second sign-in with the same `sub`, from a second client, reaches the same MAS user. AC-8 | CI |
 | I1-14 | A client asking for a device ID it used before gets that device back with its keys, and peers see no new device. AC-4 | CI |
-| I1-15 | A back-channel logout for one `sid` ends only the sessions from that sign-in. Record whether the Matrix device is deleted and how long MAS's tokens keep working. AC-5 | CI |
+| I1-15 | Sign in devices A and B with one subject, distinct upstream session IDs and separate cookie jars. Deliver logout for A. Test A’s access, retained refresh and cookie reauthorization, verify A’s device is deleted, then refresh B, sync and check its uploaded keys. Repeat with a subject-only logout at account lock and require both devices to lose access. Measure effective rejection including cache delay. AC-5 | CI |
 | I1-16 | MAS accepts ID tokens signed with `RS256` and with `ES256` when configured for each, and refuses a wrong `aud`, an expired token, and an unknown `kid`. §8 | CI |
 | I1-17 | MAS imports the provider’s 64-character lowercase-hex `sub` verbatim as localpart with no page, and imports a suggested name only as display name. Duplicate display names do not affect sign-in; an injected localpart conflict fails closed without linking accounts. Never lowercase an arbitrary subject or DID. §8, O17 | CI |
 | I1-18 | Standard MAS refresh keeps the device ID and encryption keys. Record access/refresh rotation behavior, crash recovery constraints, and session counts. Separately record fresh DID reauthentication behavior; it is not a substitute for server-enforced revocation. §4.1, O16, AC-4 | CI |
-| I1-19 | After an upstream sign-in, a client approves a cross-signing reset through MAS without a browser, including fresh provider authentication. If it requires a page, the OIDC profile fails this mandatory requirement and the complete fallback must be evaluated. §6 | CI |
+| I1-19 | Use an owner-only, separate reset sign-in. The ordinary Matrix credential cannot call the reset mutation. Require a fresh provider proof for each approval. Replace an existing master key once, then try another replacement and try reopening the allowance with the retained access token, refreshed reset token, and MAS cookie without another proof. Repeat after removal. A timeout or voluntary token revocation does not prove this. Measure the Synapse allowance separately (immediate use and expiry). §6 | CI |
 | I1-20 | matrix-rust-sdk finishes an OAuth login whose redirects the client followed itself, and the session syncs. Record the SDK calls used. §4.1 | CI |
 | I1-21 | Probe native loopback/private-use callbacks in query mode and HTTPS callbacks in fragment mode, recording which forms MAS accepts. At least one usable form must pass; every supported form preserves registered query parameters, validates state and the expected mode, rejects duplicate/ambiguous parameters, and reads the code without requesting the callback or any non-HTTPS URL. §4.1, SIWK §3.6.1.1, AC-10 | CI |
 | I1-22 | The upstream sign-in is run with the client's cookie jar on and off; record whether MAS needs its cookies returned. The client discards the cookies after the sign-in. §4.1, SIWK §3.6.1 | CI |
 | I1-23 | Block MAS’s receiving back-channel logout endpoint, remove the sign-in at the stand-in provider, and measure Matrix access while a hostile client retains refresh tokens and MAS cookies, continuously refreshes, and attempts to obtain fresh sessions. Prove a finite server-enforced maximum, including any final access-token TTL/cache delay, and record the settings. Inactivity expiry or voluntary credential disposal is not a pass; if no bound is supported, the OIDC profile fails this requirement. §4.1, §8, O16 | CI |
 
-**Exit:** I1-01 to I1-03 pass. Select `oidc` only when I1-12 to I1-23 establish all required results: headless login and reset, stable account/device identity, usable refresh, scoped logout with device removal, and a finite server-enforced lost-logout bound. Callback support and cookie requirements are recorded; at least one callback form must work. Otherwise evaluate the complete `personal_sessions` profile: I1-04 to I1-09 and I1-11 must pass, including actual device deletion where a separate admin call is needed. I1-10 gates approval mode only (O7). If neither complete profile meets the requirements, mark I1 `blocked` for a design decision. No MAS fork, invented grant, or reset-only hybrid is authorized. **Evidence:** a sanitized probe report naming the selected profile, applicable tests, failed alternatives, settings and measured bounds.
+**Exit:** I1-01 to I1-03 pass. Select `oidc` only when I1-12 to I1-23 establish all required results: headless login and reset, stable account/device identity, usable refresh, scoped logout with device removal, and a finite server-enforced lost-logout bound. Callback support and cookie requirements are recorded; at least one callback form must work. If any mandatory result fails, stop the OIDC cutover. Record failed and unrun probes separately. Compare the two options below before an operator or project owner selects either one. I1-04 to I1-09 and I1-11 qualify the complete break-glass implementation; I1-10 gates approval mode. I2 repeats the selected profile's gates with real DID proofs, including I1-15, I1-19 and I1-23.
+
+**Consent boundary (I1-12).** OxRunner starts the authorization using the trusted MAS, its own registered native client, callback, exact purpose-specific scopes, fresh state and PKCE. Keep one isolated cookie jar for this attempt. Bind the grant identifier from MAS's response to that initial request. Approve once, only after the expected upstream step, only at that grant's HTTPS consent URL on the same MAS, with its expected form and anti-forgery token. Reject an unsolicited link, another grant or client, extra scope, changed form action or callback, or unexpected page. Verify callback state and redeem with the original verifier. App code never approves a form or receives a cookie.
+
+**Operator decision after stock MAS fails**
+
+| Option | Benefit | Cost and gates |
+|---|---|---|
+| Patch MAS | Keeps MAS and Synapse admin credentials out of did-login and the standard Matrix session interface for apps. | A grant can simplify login. The patch must also address each failed logout, absolute session lifetime and fresh reset-proof gate. Maintain a patched authentication server, release/security rebases, source packaging and upstream review. Agree on issuer, audience, single use and client binding before implementing any new grant. Rerun all OIDC gates. |
+| Full personal sessions (break-glass) | Already exercised locally with pinned, unmodified peers. Signed renewals and expiring sessions provide an independent bound; signed reset opens the Synapse allowance. | did-login holds MAS and Synapse admin credentials. Protect and rotate both; operate durable reconciliation and device deletion. Approval mode is unavailable on the tested pin. Explicitly select the complete profile before creating accounts. For existing accounts require a separately tested transition preserving Matrix users, devices, keys and rooms. |
+
+Pin the exact did-root-auth revision containing the UserInfo and callback changes after the maintainer commits it. Record the image digest and rerun the selected profile from clean checkouts before distribution.
+
+A client never switches profiles on error. A failed test does not authorize a fork, a reset-only hybrid, or a live migration. Record the decision and the tested server settings before packaging a normal OIDC deployment.
 
 ## 4. I2 — The did-login image, MAS's upstream login, and the fallback integration
 
-**Dependencies:** I1; did-root-auth P6A for OIDC, or P1, P3, P5, and P6 for personal sessions. **Status:** `code_complete`.
+**Dependencies:** I1; did-root-auth P6A for OIDC, or P1, P3, P5, and P6 for personal sessions. **Status:** `code_complete` for break-glass. Stock OIDC is blocked at I1.
 
 **Entry:** I1 selects and proves one complete profile. The did-root-auth dependencies for that profile are available. Do not require upstream OIDC tests to pass for a personal-session deployment, or construct a reset-only hybrid.
 
@@ -122,8 +135,8 @@ The MVP plan's P1 (shared client core) depends on I2, and its P3 (deployment) on
 
 | Risk | Effect | Mitigation |
 |---|---|---|
-| MAS shows a page during the upstream sign-in | Headless clients and agents cannot sign in through §4.1 | I1-12 tests it first; use the fallback, and propose an identity assertion grant to MAS once SIWK open issue 6 settles (O5) |
-| MAS ignores back-channel logout for one `sid`, or the logout is lost | A removed device keeps MAS access until MAS's own limits end it, possibly never with refresh tokens | I1-15/I1-23 and I2-18 prove server-enforced limits despite retained refresh tokens/cookies and active use. Standard refresh remains enabled. If no finite bound exists, select the complete fallback if its gate passes, otherwise block |
+| MAS shows a page during the upstream sign-in | Headless clients and agents cannot sign in through §4.1 | I1-12 tests consent binding first; compare both alternatives above if it fails. Consider an identity assertion grant to MAS once SIWK open issue 6 settles (O5) |
+| MAS ignores back-channel logout for one `sid`, or the logout is lost | A removed device keeps MAS access until MAS's own limits end it, possibly never with refresh tokens | I1-15/I1-23 and I2-18 prove server-enforced limits despite retained refresh tokens/cookies and active use. Standard refresh remains enabled. If no finite bound exists, stop the cutover and compare both alternatives above |
 | MAS's public host changes, or the homeserver moves to another did-login deployment | Every account gets a new `sub`, so every Matrix user would be new | did-login refuses sector changes (did-root-auth D24); spec §8 fixes MAS's host; I2-15. Relinking by a MAS administrator is the only recovery |
 | Personal sessions don't support ordinary Matrix access or keep the device (O5) | The fallback fails | I1 tests it; if the upstream gate also failed, stop and decide O5 before I2 |
 | Introspection caching keeps revoked tokens working for a while | Removal and lock take effect late | Measure in I1-07 and I3-02; document the bound |
@@ -135,6 +148,7 @@ The MVP plan's P1 (shared client core) depends on I2, and its P3 (deployment) on
 
 | Phase | Status | Evidence |
 |---|---|---|
-| I1 | code_complete | `scripts/check stack --phase I1` passed the applicable fallback gate. I1-12 stopped at MAS consent; I1-10 excludes approval mode. Full `personal_sessions` selected. [Commands, failures, bounds and skipped OIDC cases](i1-evidence.md). |
-| I2 | code_complete | Selected profile passed real MAS/Synapse integration conformance, crash recovery, image and credential checks, two-device continuity and the full ten-minute reset window. [Local evidence and commands](i2-evidence.md). I2-11–18 and I2-20 are inapplicable to the selected fallback (I2-14 continuity was also exercised). |
+| I1 (stock MAS, reopened) | blocked | I1-19 and I1-23 failed on the pinned MAS. See [stock MAS probe results](i1-stock-mas.md). |
+| I1 (break-glass, 2026-11-24) | code_complete | `scripts/check stack --phase I1` passed the applicable fallback gate. I1-12 stopped at MAS consent; I1-10 excludes approval mode. Full `personal_sessions` selected. [Commands, failures, bounds and skipped OIDC cases](i1-evidence.md). |
+| I2 (break-glass) | code_complete | Selected profile passed real MAS/Synapse integration conformance, crash recovery, image and credential checks, two-device continuity and the full ten-minute reset window. [Local evidence and commands](i2-evidence.md). I2-11–18 and I2-20 are inapplicable to the selected fallback (I2-14 continuity was also exercised). |
 | I3 | not_started | I2 passed. This phase requires did-root-auth P8 integrated acceptance. I1’s measured expiry and I2’s reset/recovery tests remain recorded under their own phases. |
