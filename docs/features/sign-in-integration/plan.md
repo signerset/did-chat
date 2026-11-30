@@ -51,6 +51,15 @@ The MVP plan's P1 (shared client core) depends on I2, and its P3 (deployment) on
 
 **Exit:** Report I1-01–03 and I1-12–23 individually. I1-04–11 are retired historical fallback tests. Development proceeds with stock MAS; production acceptance still requires both reset freshness and a finite bound after failed logout delivery.
 
+**Compatibility acceptance for the proposed upstream settings (I1-19 and I1-23, spec §4.3).** When a MAS build offers these controls, test the following configurations with a standard browser-based Matrix client. Record the current stock sign-in, refresh and cross-signing reset flows as the baseline.
+
+| MAS configuration | Required outcome |
+|---|---|
+| Neither setting configured | Test a fresh installation and an upgrade with the existing configuration untouched. Sign-in, refresh and reset match the baseline without additional prompts. Include a browser session and refresh token issued before the upgrade. |
+| Fresh reset authentication only | I1-19 passes. Routine sign-in and refresh match the baseline. |
+| Session deadline only | I1-23 passes at the configured deadline. Before it, ordinary refresh and reset match the baseline. |
+| Both enabled | Both gates pass together. After a valid user signs in again at the deadline, the client resumes on the same Matrix device with its existing encryption keys. This is the configuration required for DID-chat production. |
+
 **Consent boundary (I1-12).** The client core starts the authorization using the trusted MAS, its own registered native client, callback, exact purpose-specific scopes, fresh state and PKCE. Keep one isolated cookie jar for this attempt. Bind the grant identifier from MAS's response to that initial request. Approve once, only after the expected upstream step, only at that grant's HTTPS consent URL on the same MAS, with its expected form and anti-forgery token. Reject an unsolicited link, another grant or client, extra scope, changed form action or callback, or unexpected page. Verify callback state and redeem with the original verifier. App code never approves a form or receives a cookie.
 
 The fork is the preferred future fallback and personal sessions the last resort. Both are documentation only (spec §4.2–4.3).

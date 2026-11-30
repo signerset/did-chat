@@ -116,7 +116,14 @@ Costs of this approach, accepted only for the fallback:
 
 ### 4.3 Documented fallback, not implemented: a MAS fork
 
-The preferred fallback would enforce an absolute access bound after lost logout and require a fresh proof for each reset approval. An optional standard assertion grant (RFC 7523 or RFC 8693, following settled ID-JAG work) would simplify sign-in. A grant alone does not resolve either blocker. Removing refresh would still require bounding cookie-based reauthorization. Discuss the design with Element in an issue before developing a patch or submitting a pull request. Account for the contributor license agreement, security-release rebases and distribution of corresponding modified source under the AGPL. The MVP mirror and images stay upstream.
+Propose two independent, opt-in MAS settings upstream. Open an issue with Element describing both security requirements before developing a patch and submitting a pull request.
+
+- **Fresh authentication for cross-signing reset (I1-19).** Require a new authentication with the upstream provider for each reset approval and bind it to that one approval. An operator can protect this sensitive action at the cost of an extra sign-in when a user resets their encryption identity.
+- **Maximum time since upstream authentication (I1-23).** Let the operator set an absolute deadline measured from the last fresh upstream authentication. Both token refresh and authorization through a MAS browser cookie must respect that deadline, even during continuous use. This bounds access if MAS misses a logout. A shorter deadline means more frequent sign-ins and can pause background sync until the user authenticates again.
+
+Both settings should default to disabled on fresh installations and upgrades. Operators who keep the defaults need take no action. Their users keep the existing sign-in, refresh and reset behavior, with no extra prompts. DID-chat’s production profile requires both settings enabled and both I1 gates to pass.
+
+An optional standard assertion grant (RFC 7523 or RFC 8693, following settled ID-JAG work) could simplify sign-in. The two security requirements apply independently of the grant used. Account for the contributor license agreement, security-release rebases and distribution of corresponding modified source under the AGPL. The MVP mirror and images stay upstream.
 
 ## 5. Matrix around sign-in
 
