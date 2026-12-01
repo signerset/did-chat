@@ -1,7 +1,7 @@
 # did-chat — Sign-in integration implementation plan
 
 Date: 2026-11-22. Moved from did-root-auth's plan (its Matrix stack and feasibility gate, P1, and the Matrix parts of P3 to P8) when the Matrix integration moved here (did-root-auth D17), and extended to cover every requirement in [spec.md](spec.md). Revised the same day for did-root-auth D18: MAS's upstream login first, personal sessions as the fallback. Revised on 2026-11-24 for Sign-In with Key (did-root-auth D20–D24): the core's callback, MAS's session bound after a lost logout, stable subjects, and the `client_id` check. The same-day follow-up makes gates conditional on the complete selected profile and tests retained-credential revocation, canonical signup-DID account continuity, and query/fragment callbacks.
-Status: Stock upstream OIDC is the sole development profile. Production is blocked by I1-19 and I1-23.
+Status: Development uses stock MAS upstream OIDC. Production targets the MAS fork until a released upstream build qualifies under §4.3 of the sign-in integration spec. I1-19 and I1-23 remain open production gates.
 
 ## 1. Scope and stopping point
 
@@ -49,26 +49,32 @@ The MVP plan's P1 (shared client core) depends on I2, and its P3 (deployment) on
 | I1-22 | The upstream sign-in is run with the client's cookie jar on and off; record whether MAS needs its cookies returned. The client discards the cookies after the sign-in. §4.1, SIWK §3.6.1 | CI |
 | I1-23 | Block MAS’s receiving back-channel logout endpoint, remove the sign-in at the stand-in provider, and measure Matrix access while a hostile client retains refresh tokens and MAS cookies, continuously refreshes, and attempts to obtain fresh sessions. Prove a finite server-enforced maximum, including any final access-token TTL/cache delay, and record the settings. Inactivity expiry or voluntary credential disposal is not a pass; if no bound is supported, the OIDC profile fails this requirement. §4.1, §8, O16 | CI |
 
-**Exit:** Report I1-01–03 and I1-12–23 individually. I1-04–11 are retired historical fallback tests. Development proceeds with stock MAS; production acceptance still requires both reset freshness and a finite bound after failed logout delivery.
+**Exit:** Report I1-01–03 and I1-12–23 individually. I1-04–11 are retired historical fallback tests. Development proceeds with stock MAS; production exit requires I1-19, I1-23 and I1-24–30 below on the candidate build.
 
-**Compatibility acceptance for the proposed upstream settings (I1-19 and I1-23, spec §4.3).** When a MAS build offers these controls, test the following configurations with a standard browser-based Matrix client. Record the current stock sign-in, refresh and cross-signing reset flows as the baseline.
+**Operator settings and upgrade behavior (§4.3).** Run I1-24–27 with both a stock browser-based Matrix client and the did-chat core. Record the current stock sign-in, refresh and cross-signing reset flows as the baseline.
 
-| MAS configuration | Required outcome |
+| ID | MAS configuration | Required outcome |
+|---|---|---|
+| I1-24 | Neither setting configured | Test a fresh installation and an upgrade with the existing configuration untouched. Sign-in, refresh and reset match the baseline without additional prompts. Include a browser session and refresh token issued before the upgrade. |
+| I1-25 | Fresh reset authentication only | I1-19 passes. Routine sign-in and refresh match the baseline. |
+| I1-26 | Session deadline only | I1-23 passes at the configured deadline. Before it, ordinary refresh and reset match the baseline. |
+| I1-27 | Both enabled | Both gates pass together. After a valid user signs in again at the deadline, the client resumes on the same Matrix device with its existing encryption keys. This is the configuration required for did-chat production. |
+
+| ID | Production qualification |
 |---|---|
-| Neither setting configured | Test a fresh installation and an upgrade with the existing configuration untouched. Sign-in, refresh and reset match the baseline without additional prompts. Include a browser session and refresh token issued before the upgrade. |
-| Fresh reset authentication only | I1-19 passes. Routine sign-in and refresh match the baseline. |
-| Session deadline only | I1-23 passes at the configured deadline. Before it, ordinary refresh and reset match the baseline. |
-| Both enabled | Both gates pass together. After a valid user signs in again at the deadline, the client resumes on the same Matrix device with its existing encryption keys. This is the configuration required for DID-chat production. |
+| I1-28 | Enable the deadline on existing sessions with recent, expired and unknown authentication times. Exercise OAuth, browser reauthorization and legacy Matrix SSO/token login. Measure denial of access with a token issued just before expiry, including cache delay, and record the selected interval and effective bound. |
+| I1-29 | Verify fresh upstream proof and transaction binding with real did-login, including an already signed-in user. Exercise the supported headless reset in the core, single-use approval, removed keys and ordinary first-time setup. With the password-enabled MAS fixture, verify equivalent fresh local authentication for reset and deadline expiry. |
+| I1-30 | Rehearse upgrading an existing deployment to the candidate, preserving account links, devices and encryption keys. Repeat for the return from patched MAS to a released upstream candidate before switching the production pin. |
 
 **Consent boundary (I1-12).** The client core starts the authorization using the trusted MAS, its own registered native client, callback, exact purpose-specific scopes, fresh state and PKCE. Keep one isolated cookie jar for this attempt. Bind the grant identifier from MAS's response to that initial request. Approve once, only after the expected upstream step, only at that grant's HTTPS consent URL on the same MAS, with its expected form and anti-forgery token. Reject an unsolicited link, another grant or client, extra scope, changed form action or callback, or unexpected page. Verify callback state and redeem with the original verifier. App code never approves a form or receives a cookie.
 
-The fork is the preferred future fallback and personal sessions the last resort. Both are documentation only (spec §4.2–4.3).
+The MAS fork is the planned production path. Open the Element issue before patch development, then submit the changes as pull requests. Record the agreed headless interface and upstream freshness contract as handoffs. Personal sessions remain documentation only.
 
 Pin the exact did-root-auth revision containing the UserInfo and callback changes after the maintainer commits it. Record the image digest and rerun the selected profile from clean checkouts before distribution.
 
-A client never switches profiles on error. A failed test does not authorize a fork, a reset-only hybrid, or a live migration. Record the decision and the tested server settings before packaging a normal OIDC deployment.
+A client never switches profiles on error. Keep production blocked until the selected build passes qualification. Record the decision and the tested server settings before packaging a normal OIDC deployment.
 
-## 4. I2 — Real provider and stock MAS integration
+## 4. I2 — Real provider and MAS integration
 
 **Dependencies:** I1 observations and did-root-auth P6A/P7. Development validation uses the real provider, stock MAS and Synapse. I2-18 and I2-20 remain production gates.
 
@@ -91,10 +97,10 @@ A client never switches profiles on error. A failed test does not authorize a fo
 | I2-16 | With did-login's setting that requires a logout URI on, registering MAS without one is refused. §8, did-root-auth §17.1 | CI |
 | I2-17 | An independent probe using did-root-auth’s sign-in library refuses an authorization response naming another `client_id` or `issuer`; another service’s sign-in cannot complete as MAS’s. This test does not depend on the shared core, which is built after I2 and repeats the check in MVP P1-15. §4.1, §7 | CI |
 | I2-18 | Repeat I1-23 against real did-login: block MAS’s receiving logout endpoint, remove a key, and retain/use refresh tokens and MAS cookies continuously, including attempts to create fresh sessions. All Matrix access ends within the server-enforced bound recorded in §8. No finite bound means failure, not a documented pass. §4.1, §8, AC-5 | CI |
-| I2-19 | Discovery, provider image and deployment select stock OIDC alone. Reject unexpected modes. | CI |
+| I2-19 | Discovery and deployment use upstream OIDC for either MAS build. Reject unexpected modes. | CI |
 | I2-20 | On the OIDC profile, reset approval works end to end through MAS with fresh signed authentication at real did-login; removed or unenrolled keys cannot approve it. No reset integration/admin credential is installed. §6 | CI |
 
-**Exit:** Report real upstream checks separately from I2-18 and I2-20. Development can pass while production remains blocked. Preserve the historical fallback records below.
+**Exit:** Run I2-18 and I2-20 with real did-login on the qualified production candidate. Report those outcomes separately from development results. Development can pass while production remains blocked. Preserve the historical fallback records below.
 
 ## 5. I3 — Matrix acceptance
 
@@ -118,7 +124,7 @@ A client never switches profiles on error. A failed test does not authorize a fo
 
 | Risk | Effect | Mitigation |
 |---|---|---|
-| MAS shows a page during the upstream sign-in | Headless clients and agents cannot sign in through §4.1 | I1-12 tests consent binding first; compare both alternatives above if it fails. Consider an identity assertion grant to MAS once SIWK open issue 6 settles (O5) |
+| MAS shows a page during the upstream sign-in | Headless clients and agents cannot sign in through §4.1 | I1-12 checks consent binding on each MAS candidate. An unexpected page blocks that build. Consider an identity assertion grant to MAS once SIWK open issue 6 settles (O5) |
 | MAS ignores back-channel logout for one `sid`, or the logout is lost | A removed device keeps MAS access until MAS's own limits end it, possibly never with refresh tokens | I1-15/I1-23 and I2-18 prove server-enforced limits despite retained refresh tokens/cookies and active use. Standard refresh remains enabled. If no finite bound exists, keep production blocked under D5 |
 | MAS's public host changes, or the homeserver moves to another did-login deployment | Every account gets a new `sub`, so every Matrix user would be new | did-login refuses sector changes (did-root-auth D24); spec §8 fixes MAS's host; I2-15. Relinking by a MAS administrator is the only recovery |
 | Introspection caching delays revocation | A removed key keeps Matrix access | Measure delivered logout in I1-15 and I3-02. |

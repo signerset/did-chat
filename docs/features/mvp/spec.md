@@ -1,6 +1,6 @@
 # did-chat — MVP specification
 
-Status: Stock upstream OIDC is the sole development profile. Production is blocked by I1-19 and I1-23.
+Status: Development uses stock MAS upstream OIDC. Production targets the MAS fork until a released upstream build qualifies under §4.3 of the sign-in integration spec. I1-19 and I1-23 remain open production gates.
 Repository: `signerset/did-chat`.
 Date: 2026-11-21. These sections were written from 2026-11-04 in the sign-in repository, then also named did-chat, and moved here when messaging was separated from sign-in (did-root-auth D16). The Matrix sign-in integration and the local Matrix environment followed on 2026-11-22 (did-root-auth D17); the integration has its own spec in `docs/features/sign-in-integration/`. Updated 2026-11-24 for complete sign-in profiles, standard MAS refresh, stable DID-derived identity and mirror source obligations (D3, D4).
 
@@ -23,8 +23,8 @@ This repository contains:
 **How the pieces fit (D2).** A deployment draws on three repositories:
 
 - **did-root-auth** provides sign-in: SIWK, did-login, and the sign-in library. It knows nothing about Matrix.
-- **The Matrix mirror** holds unmodified Synapse and MAS releases (§10.2). The sign-in specification documents a separate future fork for I1-19 and I1-23.
-- **did-chat**, this repository, joins them. On the server side it is deployment and configuration: Synapse and MAS from the mirror, the did-login image built from did-root-auth's crates, and the settings that make MAS accept did-login (sign-in integration spec §8). The homeserver runs stock service binaries configured by this repository. On the client side it is code: the shared client core and its bindings, the agent client, and the wake gateway, an app-side service (§10.4).
+- **The Matrix mirror** holds unmodified Synapse and MAS releases (§10.2). The sign-in specification documents the production fork and upstream release criteria for I1-19 and I1-23.
+- **did-chat**, this repository, joins them. On the server side it is deployment and configuration: mirrored Synapse and the MAS build specified by D5, the did-login image built from did-root-auth's crates, and the settings that make MAS accept did-login (sign-in integration spec §8). On the client side it is code: the shared client core and its bindings, the agent client, and the wake gateway, an app-side service (§10.4).
 
 The client side is needed because a standard Matrix client, such as Element, cannot sign in with a key: it would open did-login in a browser and find nothing to sign with. Apps and agents sign in through the shared client core instead.
 
@@ -47,10 +47,10 @@ did-chat numbers its own decisions and open decisions (D1). A number written wit
 | # | Decision |
 |---|---|
 | D1 | (2026-11-24) did-chat keeps its own decision and open-decision numbers, separate from did-root-auth's. did-root-auth serves services other than Matrix and may be governed apart from this repository, so it neither records did-chat's decisions nor reserves numbers for them. Open decisions that moved here from did-root-auth (O2, O5 to O9) keep their numbers, O16 and O17 were first recorded here, and new ones continue from O18. References to the other repository's numbers always name it. did-root-auth records the same split as its D25. |
-| D2 | Deploy unmodified Synapse and MAS with the stock generic did-login release image. |
+| D2 | Deploy unmodified Synapse and the generic did-login release image. Select the MAS image under D5. |
 | D3 | Stock upstream OIDC is the only implemented mode. Ordinary MAS refresh preserves the Matrix session. Production requires a finite lost-logout bound and fresh proof for every reset. |
 | D4 | (2026-11-24) did-root-auth’s permanent account ID is the original canonical signup DID (did-root-auth D26). Authorized replacement keys change credentials, not the account, OIDC subject or Matrix user. MAS imports the provider’s stored 64-character lowercase-hex subject verbatim as localpart; it never lowercases an arbitrary subject or automatically links a collision. Root delegation remains future work. |
-| D5 | Approve only the sign-in the client core initiated. Stock MAS is available for development. The preferred future fallback is a MAS fork, with admin personal sessions a last resort. Both are documentation only. |
+| D5 | Approve only the sign-in the client core initiated. Stock MAS is available for development. Production targets the MAS fork until a released upstream MAS passes the same gates with both controls enabled. Admin personal sessions remain a documented last resort. |
 
 ### 3.2 did-root-auth decisions that apply here
 
@@ -213,13 +213,13 @@ The Swift package lives at the repository root because Swift Package Manager req
 | Component | Licence | How used |
 |---|---|---|
 | did-root-auth (provider and sign-in library) | Open decision did-root-auth O4 | Stock provider release build and native client dependency |
-| Synapse, MAS | AGPL-3.0 (or Element commercial) | Pinned, unmodified container images in the homeserver bundle, mirrored in the Matrix mirror (below) |
+| Synapse, MAS | AGPL-3.0 (or Element commercial) | Pinned Synapse mirror and MAS production image under D5 |
 | PostgreSQL | PostgreSQL licence | Shared by Synapse, MAS, and did-login with separate databases |
 | matrix-rust-sdk | Apache-2.0 | Pinned crate dependency |
 | Sygnal | Apache-2.0 | Pinned, for Apple push to the iOS app |
 | rmcp, UniFFI | Apache-2.0 / MPL-2.0 | Pinned crate dependencies |
 
-Unmodified MAS in the MVP. The deployment configures the upstream services. The shared client uses their published HTTP interfaces and the pinned consent-page behavior. Conveying their binary images, even unmodified, requires the applicable AGPL notices and access to Corresponding Source under §6. If this project modifies Synapse or MAS for network use, §13 additionally requires offering the modified version’s Corresponding Source to its remote users.
+Development uses unmodified MAS. The deployment configures the upstream services. The shared client uses their published HTTP interfaces and the pinned consent-page behavior. Conveying their binary images, even unmodified, requires the applicable AGPL notices and access to Corresponding Source under §6. If this project modifies Synapse or MAS for network use, §13 additionally requires offering the modified version’s Corresponding Source to its remote users.
 
 **Proposed: how upstream is pinned.** Moved from did-root-auth §14.2 (did-root-auth D17).
 - **Container images** (Synapse, MAS, PostgreSQL, Sygnal, and the did-login image): pinned in `deploy/` by version and digest, so a moved tag cannot change what runs.
@@ -227,7 +227,7 @@ Unmodified MAS in the MVP. The deployment configures the upstream services. The 
 - **Configuration** (`homeserver.yaml`, MAS config) lives in `deploy/` and uses only settings upstream supports. It is not a modification.
 - **Upgrades:** each one is a pull request that bumps one pin and passes CI. MAS upgrades rerun the consent, callback, refresh, logout and reset probes.
 
-**Upstream images.** A separately authorized MAS fork after an I1 failure is the exception described in D5. Pinning alone does not protect against upstream risk. Images can be deleted from a registry, repositories can move or disappear, and licences can change for later versions, as Synapse's did from Apache-2.0 to AGPL-3.0 in 2023. The project therefore keeps mirrors:
+**Upstream images.** D5 selects the patched MAS production image until an upstream release qualifies. Pinning alone does not protect against upstream risk. Images can be deleted from a registry, repositories can move or disappear, and licences can change for later versions, as Synapse's did from Apache-2.0 to AGPL-3.0 in 2023. The project therefore keeps mirrors:
 
 - **Images:** each pinned image is copied into the project's own container registry, and deployments pull from there.
 - **Source:** the Synapse and MAS source is mirrored at each pinned version, with no changes, in the project's Matrix mirror (D2). Upstream keeps Synapse and MAS in separate repositories, so the mirror may be two repositories.
@@ -242,9 +242,9 @@ Unmodified MAS in the MVP. The deployment configures the upstream services. The 
 | AGPL | Conveyed binary images require notices and access to matching Corresponding Source (§6), even unmodified | The same distribution duties; modified network versions also offer Corresponding Source to remote users (§13) |
 | Licence of what we hold | Released versions keep their licence permanently | The same; our changes take the upstream licence |
 
-For each mirrored Synapse/MAS image digest, keep a release manifest identifying its exact source revision, matching Corresponding Source and build materials required by the licence, retained notices, and the source location made available to image recipients. Verify this in packaging before distribution (plan P3-10). Merely preserving a source repository without making the required source access available to recipients is insufficient. See the [MAS AGPL licence](https://github.com/element-hq/matrix-authentication-service/blob/v1.28.0/LICENSE), §§6 and 13.
+For each shipped Synapse/MAS image digest, keep a release manifest identifying its exact source revision, matching Corresponding Source and build materials required by the licence, retained notices, and the source location made available to image recipients. Verify this in packaging before distribution (plan P3-10). Merely preserving a source repository without making the required source access available to recipients is insufficient. See the [MAS AGPL licence](https://github.com/element-hq/matrix-authentication-service/blob/v1.28.0/LICENSE), §§6 and 13.
 
-Keep the release mirror unmodified. The preferred future fallback and its upstream contribution process are documented in sign-in integration §4.3.
+Keep Synapse and the MAS upstream base unmodified in the mirror. Build the production MAS image from the signerset patch branch under sign-in integration §4.3. Offer remote users of modified MAS access to its matching Corresponding Source under AGPL §13.
 
 ### 10.3 Local environment
 
@@ -284,7 +284,7 @@ The provider holds its own signing keys, subject secret, operator credential and
 | Where | Change | Needed for |
 |---|---|---|
 | `did-root-auth` | Provide the generic provider release image and native sign-in library. | Upstream sign-in and enrollment |
-| Matrix mirror | Mirror each Synapse and MAS version pinned here, unmodified, with its images (§10.2, D2). | The homeserver bundle |
+| Matrix mirror | Mirror the pinned upstream releases and supply the qualified MAS build under §10.2 and D5. | The homeserver bundle |
 | This repository | Build the sign-in integration and the local Matrix environment (`docs/features/sign-in-integration/`). | Sign-in, and everything after it |
 | `native app` | Apply `docs/handoffs/native-app.md` to the iOS specification, then delete that file. It covers the superseded key binding (did-root-auth D6), separate accounts (did-root-auth D2, D3), connections and standard verification (did-root-auth D12, D13, §8), adding a device (did-root-auth §7.4), token renewal in the app and its extension (§4.3), background signing (did-root-auth §7.3), and signing up with an admission token (did-root-auth D15, §7.2). | Client alignment |
 | `native app` | Consume the shared core's Swift package and implement the Secure Enclave signer (§4.1, did-root-auth §9.1). | iOS messaging |

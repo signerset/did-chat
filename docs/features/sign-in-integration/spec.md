@@ -1,13 +1,13 @@
 # did-chat — Sign-in integration specification
 
-Status: Stock upstream OIDC is the sole development profile. Production is blocked by I1-19 and I1-23.
+Status: Development uses stock MAS upstream OIDC. Production targets the MAS fork until a released upstream build qualifies under §4.3 of the sign-in integration spec. I1-19 and I1-23 remain open production gates.
 Date: 2026-11-22. Moved from did-root-auth's specification when did-root-auth was made independent of any one service (did-root-auth D17). The text was written there from 2026-11-04. Revised the same day for did-root-auth D18: Matrix signs in through MAS's upstream login, with the integration as the fallback. Revised on 2026-11-24 for Sign-In with Key (did-root-auth D20–D24): the core's own callback at MAS, what bounds Matrix access after a key is removed, keeping every account's `sub` and so every Matrix user stable, and O5 aimed at identity assertion grants. The same-day follow-up defines complete deployment profiles, standard MAS refresh with server-enforced revocation bounds, permanent signup-DID account IDs and private hexadecimal subjects (did-root-auth D26), and response-mode-aware callbacks (did-root-auth D27).
 
 ## 1. Purpose
 
 did-root-auth's did-login signs devices in to services with a dID (did-root-auth §1), under Sign-In with Key (SIWK, `did-root-auth/specs/sign-in-with-key.md`), the protocol did-root-auth specifies. In SIWK's terms, MAS is the service, did-login the provider, and the shared client core the agent. This specification connects a homeserver running Synapse and MAS to it.
 
-**Proposed (did-root-auth D18, D21).** Stock MAS accepts did-login as its only upstream and issues standard Matrix OAuth tokens (§4.1). The local implementation uses this profile. I1-19 and I1-23 block production. Sections 4.2 and 4.3 document future designs.
+**Proposed (did-root-auth D18, D21).** Stock MAS accepts did-login as its only upstream and issues standard Matrix OAuth tokens (§4.1). The local implementation uses this profile. I1-19 and I1-23 block production. Section 4.3 defines the production path. Section 4.2 records the administrative last resort.
 
 The bundle uses the generic did-login release image built from did-root-auth. The provider mounts its own private state, database and operator credentials, admission public keys and the CA needed for back-channel logout.
 
@@ -39,7 +39,7 @@ did-chat's own decisions are in MVP §3.1. The did-root-auth decisions, recorded
 
 **Verified (MAS v1.28.0):** MAS's token endpoint handles only `authorization_code`, `refresh_token`, `client_credentials`, and the device-code grant. `jwt-bearer` exists as a type name but is not handled. MAS has no plug-in mechanism for new grants; its Open Policy Agent policies can only allow or deny.
 
-**Deployment profile.** Only stock MAS upstream OIDC is implemented. Sections 4.2 and 4.3 retain the alternative designs for a future decision.
+**Deployment profile.** Only stock MAS upstream OIDC is implemented. Production keeps the same upstream OIDC architecture with the two MAS controls in §4.3.
 
 ### 4.1 Preferred: MAS upstream login through did-login
 
@@ -114,16 +114,22 @@ Costs of this approach, accepted only for the fallback:
 - The admin API can find a user by username and list a user's personal sessions with their scopes, so did-login can recover from a lost response (did-root-auth §7.11).
 - A locked MAS user's existing tokens are rejected, which `approval` mode needs (did-root-auth §7.2; O7).
 
-### 4.3 Documented fallback, not implemented: a MAS fork
+### 4.3 Production MAS fork and upstream path
+
+**Decision (2026-11-30).** The planned production build carries both controls in the signerset GitHub fork of MAS. Development uses the pinned stock release while the fork awaits implementation and qualification. If a qualifying upstream release is available before launch, ship that release directly.
 
 Propose two independent, opt-in MAS settings upstream. Open an issue with Element describing both security requirements before developing a patch and submitting a pull request.
 
 - **Fresh authentication for cross-signing reset (I1-19).** Require a new authentication with the upstream provider for each reset approval and bind it to that one approval. An operator can protect this sensitive action at the cost of an extra sign-in when a user resets their encryption identity.
 - **Maximum time since upstream authentication (I1-23).** Let the operator set an absolute deadline measured from the last fresh upstream authentication. Both token refresh and authorization through a MAS browser cookie must respect that deadline, even during continuous use. This bounds access if MAS misses a logout. A shorter deadline means more frequent sign-ins and can pause background sync until the user authenticates again.
 
-Both settings should default to disabled on fresh installations and upgrades. Operators who keep the defaults need take no action. Their users keep the existing sign-in, refresh and reset behavior, with no extra prompts. DID-chat’s production profile requires both settings enabled and both I1 gates to pass.
+Both settings should default to disabled on fresh installations and upgrades. Operators who keep the defaults need take no action. Their users keep the existing sign-in, refresh and reset behavior, with no extra prompts. did-chat’s production profile requires both settings enabled and both I1 gates to pass.
 
-An optional standard assertion grant (RFC 7523 or RFC 8693, following settled ID-JAG work) could simplify sign-in. The two security requirements apply independently of the grant used. Account for the contributor license agreement, security-release rebases and distribution of corresponding modified source under the AGPL. The MVP mirror and images stay upstream.
+An optional standard assertion grant (RFC 7523 or RFC 8693, following settled ID-JAG work) could simplify sign-in. The two security requirements apply independently of the grant used. Account for the contributor license agreement, security-release rebases and distribution of corresponding modified source under the AGPL. Keep the fork’s main branch aligned with unmodified upstream and carry the changes on a patch branch. A fork release identifies the upstream base, exact patched revision, versioned image digest, matching Corresponding Source and passing qualification results (MVP P3). Carry the patch forward and requalify each upstream release, prioritizing security releases. Switch to the mirrored upstream image once a released build passes the same production gates and upgrade checks.
+
+**Fresh proof.** For upstream OIDC, MAS requests active authentication (for example, `max_age=0`), validates the ID token and its `auth_time`, and ties the authentication response to the initiating transaction. Each reset consumes its own approval once. Verify with did-root-auth that a new authorization requires the enrolled key to sign after the request starts and that the signed result reports that authentication time. For installations using MAS password login, propose equivalent enforcement using a fresh local authentication. did-chat uses did-login as its only upstream.
+
+**Session deadline.** All access derived from the same authentication inherits its deadline, including browser sessions, OAuth refresh, and MAS legacy Matrix login via `m.login.sso` and `m.login.token`. Cap access-token validity at that deadline. Include any final Synapse introspection-cache delay in the measured upper bound. On enablement, evaluate existing sessions against their original authentication time. An expired session or one without reliable authentication time needs fresh proof before it can grant further access. Measure outstanding credentials during this transition. Before release the operator must select the production interval and accept the measured worst-case time from removal to denial. The fixture’s access-token TTL sets neither value.
 
 ## 5. Matrix around sign-in
 
@@ -149,7 +155,7 @@ An optional standard assertion grant (RFC 7523 or RFC 8693, following settled ID
 
 Stock MAS has no reset approval meeting I1-19. Initial cross-signing setup stays available. The core returns a typed reset-unavailable error before any replacement request. The owner GraphQL route needs undocumented_oauth2_access and accepts repeat approvals without fresh proof. Only the isolated I1 fixture enables it.
 
-The preferred future MAS change (§4.3) would require fresh proof for each approval.
+The production core requires a supported headless route on MAS that binds fresh owner authentication to one reset (§4.3). Agree the interface with Element before implementing the client. The stock development core continues to return `ResetUnavailable`. First-time setup uses the existing Matrix flow.
 
 ## 7. Discovery
 
@@ -184,7 +190,7 @@ The preferred future MAS change (§4.3) would require fresh proof for each appro
 Moved from did-root-auth §16 where they concern Matrix.
 
 1. The local Matrix environment (MVP §10.3) starts Synapse, MAS, PostgreSQL, and did-login reproducibly from a clean checkout in the complete profile selected by I1 (§4).
-2. **Feasibility gate:** with did-login, or before it exists a stand-in OpenID provider, as MAS's only upstream, a client signs a new and a returning user in to MAS headlessly, approving only its own bound consent request, and the MAS token works for standard Matrix client-server calls. This profile must also pass device continuity, removal and its server-enforced bound, and headless reset. I1-19 and I1-23 currently block production. Section 4.3 documents the preferred future change.
+2. **Feasibility gate:** with did-login, or before it exists a stand-in OpenID provider, as MAS's only upstream, a client signs a new and a returning user in to MAS headlessly, approving only its own bound consent request, and the MAS token works for standard Matrix client-server calls. This profile must also pass device continuity, removal and its server-enforced bound, and headless reset. I1-19 and I1-23 currently block production. Qualify the production build under §4.3 with both controls enabled.
 3. The stock did-login binary has no Matrix admin integration or credential.
 4. Signing in again, or renewing a token, keeps the Matrix device ID and the device's encryption identity.
 5. Delivered logout ends the removed enrollment’s Matrix sessions. I1-23 and I2-18 require a finite bound when delivery fails, including retained refresh tokens and cookies under active use.
@@ -201,9 +207,9 @@ These are did-chat's own open decisions (MVP §3, D1). O2, O5, and O7 kept the n
 | # | Decision | Recommendation |
 |---|---|---|
 | O2 | The reverse-DNS namespace for the discovery key (`<ns>`, §7), which must be a domain the project controls. | Choose with the OMA3 governance question in mind. |
-| O5 | Assertion grant at MAS | Future fork design in §4.3. |
+| O5 | Assertion grant at MAS | Optional enhancement independent of the production gates (§4.3). |
 | O7 | Approval-mode signup | Applies only to upstream OIDC. Pending accounts must receive no provider token. Validate the provider’s support before enabling it. |
-| O16 | Session renewal | Stock MAS refreshes its own tokens. A future fork may require fresh DID sign-in instead. Both cookie and refresh paths must meet I1-23. did-root-auth D18. |
+| O16 | Session renewal | MAS refreshes its own tokens until the configured production deadline. Continuing after the deadline requires fresh DID sign-in on the same device. Both cookie and refresh paths must meet I1-23. did-root-auth D18. |
 | O17 | How MAS chooses a Matrix localpart without showing a page (§8). | **Decided:** use `sub` verbatim. did-root-auth emits a stored private derivation of the permanent signup DID as 64 lowercase hexadecimal characters (did-root-auth D26, §7.12). Never lowercase a DID or arbitrary subject: OIDC subjects are case-sensitive. Import `preferred_username` only as a display name. A collision fails closed; it never links unrelated accounts. |
 
 ## References

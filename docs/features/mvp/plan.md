@@ -1,6 +1,6 @@
 # did-chat — MVP implementation plan
 
-The stock MAS cutover is gated by the [stock MAS I1 evidence and fallback decision](../sign-in-integration/plan.md#3-i1--local-matrix-environment-and-feasibility-gates). Existing client and stack completion records apply to the profile they tested.
+Production MAS selection follows the [I1 qualification gates and fork decision](../sign-in-integration/plan.md#3-i1--local-matrix-environment-and-feasibility-gates). Existing client and stack completion records apply to the profile they tested.
 
 
 Date: 2026-11-21. Moved from did-root-auth's plan (its P7 crypto-store test and P9 bindings and packaging) when messaging was separated from sign-in (did-root-auth D16), and extended to cover every requirement in [spec.md](spec.md). Updated on 2026-11-22 for did-root-auth D17: its Matrix reference-client tests joined P1, and the sign-in integration has its own plan. Updated 2026-11-24 for the selected complete deployment profile, standard refresh, stable account identity and source-distribution checks (D3, D4).
@@ -77,6 +77,8 @@ As in did-root-auth's plan §2. Every test has an ID (`P<phase>-<nn>`) and cites
 | P1-14 | A device added through enrollment (did-root-auth §7.4) is cross-signed through verification and then receives room keys. Moved from did-root-auth P7-13. §5, sign-in integration §5 | CI |
 | P1-15 | The core rejects absent/unknown discovery modes and does not downgrade after failed sign-in. In OIDC mode it refuses an authorization response with the wrong issuer or MAS client ID, repeating the independent I2-17 probe through the real core. Sign-in integration §7 | CI |
 
+**Production client qualification.** Repeat the SDK and native binding checks on the candidate with both controls enabled. Exercise supported reset and reauthentication on the same device under sign-in I1-27–29 and I2-20.
+
 **Exit:** P1-01 to P1-15 pass on stock MAS. Record outstanding coverage separately. Real Secure Enclave signing and background execution are an iOS integration gate, not claimed by software-signer tests. **Evidence:** status line with the command and results.
 
 ## 6. P2 — Swift and Kotlin bindings and packages
@@ -125,7 +127,7 @@ Connections are client conventions (spec §8), so the core does not implement th
 
 | # | Test | Runs |
 |---|---|---|
-| P3-01 | Every image (Synapse, MAS, did-login, PostgreSQL, Sygnal) is pinned by version and digest and pulled from the configured mirror. §10.2 | CI |
+| P3-01 | Pull every production image by version and digest from the configured registry. Verify the selected MAS image against its release manifest and qualification evidence, and Synapse against its unmodified mirror. §10.2 | CI |
 | P3-02 | The bundle starts locally from the production definition using the profile selected by I1. Through HTTPS discovery a client signs up, obtains a Matrix session through that profile and renews it under spec §4.3: standard MAS refresh. §10.4, sign-in integration §4, §7 | CI |
 | P3-03 | Synapse's database uses the `C` locale, and federation is delegated through `/.well-known/matrix/server` on port 443. §10.4 | CI |
 | P3-04 | Starting without a server name fails and names the setting. O8 | CI |
@@ -134,7 +136,7 @@ Connections are client conventions (spec §8), so the core does not implement th
 | P3-07 | No credentials in deploy files; Sygnal push credentials, provider signing and subject-derivation secrets, and upstream registration secrets are referenced by name only. Backup configuration preserves account-ID reservations and subject mappings together with provider secrets. §10.4, did-root-auth §7.12 | CI |
 | P3-08 | Through the reverse proxy's public routes, did-login's admin API, MAS's admin API, and Synapse's admin endpoints are unreachable, while did-login's signed client endpoints and OAuth endpoints are reachable. did-login reaches PostgreSQL on the private network and holds no Matrix administrator credentials. §10.4, did-root-auth §7.9, §7.12 | CI |
 | P3-09 | On the local environment's two-homeserver profile (§10.3), the federation allowlist admits the listed server and refuses others. Moved from did-root-auth P8-06. §10.4 | CI |
-| P3-10 | Every mirrored Synapse/MAS image digest has a manifest identifying matching Corresponding Source and required build materials, retained licence/notices, and source access for recipients. Check the manifest and packaged source locally before publication; this plan publishes nothing. §10.2 | CI |
+| P3-10 | Every shipped Synapse/MAS image digest has a manifest identifying matching Corresponding Source and required build materials, retained licence/notices, and source access for recipients. For patched MAS, build from the recorded upstream base and patch revision, verify the image pin and retrieve matching modified source through the remote-user source offer on the local stack. Repeat on release and security updates. Check the manifest and packaged source locally before publication; this plan publishes nothing. §10.2 | CI |
 
 **Exit:** P3-01 to P3-05 and P3-07 to P3-10 pass, and P3-06's measurements are recorded. **Evidence:** status line and the sanitized measurement report.
 

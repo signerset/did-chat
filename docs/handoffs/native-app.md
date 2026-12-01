@@ -10,7 +10,7 @@ Refresh the sibling did-root-auth and did-chat checkouts together and rebuild th
 
 Use the core’s signup, enrollment and resume entry points. The core owns consent, PKCE, session storage and renewal. Surface `ChatError.UnexpectedPage` as a stopped sign-in. Present `ChatError.ResetUnavailable` as an unavailable operation and keep first-time cross-signing and normal device verification available. The MAS upstream secret belongs exclusively to the server registration.
 
-On a physical device against the stock development stack, test signup, extension resume and sync, encrypted send and receive, explicit verification, and enrollment of another device into the original account. Record the OS, package revisions and results. Production rollout waits for I1-19 and I1-23.
+On a physical device against the stock development stack, test signup, extension resume and sync, encrypted send and receive, explicit verification, and enrollment of another device into the original account. Record the OS, package revisions and results. For production qualification, repeat against the candidate MAS with both settings enabled. Use the core’s supported reset flow and verify each reset needs a new signed approval. Exercise foreground and extension sync across the deadline, including a background signer that is temporarily unavailable. Resume with the original account, Matrix device and encryption keys once signing is available. Record the candidate digest alongside the app results. Stock development retains the reset-unavailable behavior.
 
 ## 1. Decisions to record in the iOS spec
 

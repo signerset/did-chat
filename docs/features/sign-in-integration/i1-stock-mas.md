@@ -1,6 +1,6 @@
 # Stock MAS feasibility
 
-**Stock MAS is blocked at I1.** Stock MAS satisfied the headless consent and delivered device logout checks. I1-19 failed because the owner could grant a second cross-signing replacement without a new upstream authentication. I1-23 failed because active refresh and the MAS browser session continued authorizing Matrix access after upstream removal with logout delivery unavailable. The preferred future MAS fork and last-resort administrative design are documented in the [sign-in plan](plan.md#3-i1--local-matrix-environment-and-feasibility-gates).
+**Stock MAS is blocked at I1.** Stock MAS satisfied the headless consent and delivered device logout checks. I1-19 failed because the owner could grant a second cross-signing replacement without a new upstream authentication. I1-23 failed because active refresh and the MAS browser session continued authorizing Matrix access after upstream removal with logout delivery unavailable. The production MAS decision and last-resort administrative design are documented in the [sign-in plan](plan.md#3-i1--local-matrix-environment-and-feasibility-gates).
 
 ## 2026-11-30 rerun
 
