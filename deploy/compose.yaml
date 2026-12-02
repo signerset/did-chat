@@ -16,13 +16,16 @@ services:
       retries: 40
   mas:
     image: ${MAS_IMAGE:?run deploy/render}
-    command: ["server","-c","/config/mas.json"]
+    command: ["server","-c","/rendered/mas.json"]
     user: "${SERVICE_UID}:${SERVICE_GID}"
     environment:
       SSL_CERT_FILE: /config/ca.pem
     volumes:
       - ${PRIVATE_SETTINGS}/mas:/config:ro
-    networks: [backend]
+      - ${OUTPUT}/mas:/rendered:ro
+    networks:
+      backend:
+        ipv4_address: ${BUNDLE_MAS_IP:?run deploy/render}
     depends_on:
       postgres: {condition: service_healthy}
   synapse:
@@ -61,7 +64,9 @@ services:
       - ${PRIVATE_SETTINGS}/provider/trusted-issuers.json:/run/provider/trusted-issuers.json:ro
       - ${PRIVATE_SETTINGS}/mas/ca.pem:/run/chat-ca.pem:ro
       - provider_private:/var/lib/did-login
-    networks: [backend]
+    networks:
+      backend:
+        ipv4_address: ${BUNDLE_PROVIDER_IP:?run deploy/render}
     depends_on:
       postgres: {condition: service_healthy}
   tls:
@@ -76,11 +81,16 @@ services:
     networks:
       edge: {}
       backend:
+        ipv4_address: ${BUNDLE_PROXY_IP:?run deploy/render}
         aliases: ["${SERVER_NAME}", "matrix.${SERVER_NAME}", "mas.${SERVER_NAME}", "op.${SERVER_NAME}"]
     depends_on: [mas, synapse, op]
 networks:
   edge: {}
-  backend: {}
+  backend:
+    ipam:
+      config:
+        - subnet: ${BUNDLE_BACKEND_SUBNET:?run deploy/render}
+          ip_range: ${BUNDLE_DYNAMIC_RANGE:?run deploy/render}
 volumes:
   pgdata: {}
   provider_private: {}

@@ -447,6 +447,22 @@ async fn issuer_login_and_refresh() -> TestResult {
     rusqlite::Connection::open(root.join("probe/core.sqlite"))?
         .execute("UPDATE oauth_session SET expires=0", [])?;
     chat.sync_once(1).await?;
+
+    let admission = serde_json::from_slice(&fs::read(root.join("recipient-admission.json"))?)?;
+    let recipient = login("recipient", false)
+        .await?
+        .sign_up(None, None, Some(admission))
+        .await?;
+    cycle(&[&chat, &recipient]).await?;
+    chat.bootstrap_cross_signing().await?;
+    recipient.bootstrap_cross_signing().await?;
+    ready_for_sync(&[&chat, &recipient]).await?;
+    let room = chat.create_dm(recipient.user_id()).await?;
+    recipient.join(&room).await?;
+    ready_for_sync(&[&chat, &recipient]).await?;
+    let mut events = recipient.subscribe();
+    let sent = chat.send_text(&room, "single-server ingress check").await?;
+    assert!(received(&recipient, &mut events, &sent).await?);
     Ok(())
 }
 

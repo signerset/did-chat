@@ -35,10 +35,13 @@ for(const [host,path] of [[op,'/admin/v1/accounts'],['mas.'+site,'/api/admin/v1/
   assert.equal((await call(host,path)).status,404);
 }
 const b64=obj=>Buffer.from(JSON.stringify(obj)).toString('base64url');
-const now=Math.floor(Date.now()/1000);
-const data=b64({typ:'siwk-admission+jwt',alg:'EdDSA',kid:'test'})+'.'+b64({iss:'disposable',aud:issuer,jti:random(),iat:now,exp:now+240});
-const admission={type:'issuer',token:data+'.'+sign(null,Buffer.from(data),createPrivateKey(readFileSync(join(reportDir,'issuer.pem')))).toString('base64url')};
-writeFileSync(join(reportDir,'admission.json'),JSON.stringify(admission),{mode:0o600});
+const signingKey=createPrivateKey(readFileSync(join(reportDir,'issuer.pem')));
+for (const file of ['admission.json','recipient-admission.json']) {
+  const now=Math.floor(Date.now()/1000);
+  const data=b64({typ:'siwk-admission+jwt',alg:'EdDSA',kid:'test'})+'.'+b64({iss:'disposable',aud:issuer,jti:random(),iat:now,exp:now+240});
+  const admission={type:'issuer',token:data+'.'+sign(null,Buffer.from(data),signingKey).toString('base64url')};
+  writeFileSync(join(reportDir,file),JSON.stringify(admission),{mode:0o600});
+}
 const env={...process.env,CHAT_TEST_SITE:site,CHAT_TEST_PORT:port,CHAT_TEST_CA:join(state,'mas/ca.pem'),CHAT_TEST_STORE:reportDir,RUST_MIN_STACK:'8388608'};
 execFileSync('cargo',['test','--locked','-p','did-chat-core','--test','matrix','--','--ignored','--exact','issuer_login_and_refresh'],{env,stdio:'inherit'});
 const session=JSON.parse(execFileSync('python3',['-c','import json,sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.row_factory=sqlite3.Row; print(json.dumps(dict(db.execute("SELECT access AS access_token,user_id,device_id FROM oauth_session WHERE generation>=2").fetchone())))',join(reportDir,'probe/core.sqlite')],{encoding:'utf8'}));

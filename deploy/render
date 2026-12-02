@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Render production topology from separately supplied private component settings."""
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -30,9 +31,20 @@ def domain(value):
 
 site = domain(setting("SERVER_NAME"))
 namespace = domain(setting("DISCOVERY_NAMESPACE"))
-members = [domain(v.strip()) for v in setting("FEDERATION_MEMBERS").split(",") if v.strip()]
-if not members:
-    parser.error("FEDERATION_MEMBERS must contain a consortium member")
+members = [domain(v.strip()) for v in os.environ.get("FEDERATION_MEMBERS", "").split(",") if v.strip()]
+# MAS trusts exactly the nginx container, including after a Compose restart.
+try:
+    backend = ipaddress.IPv4Network(os.environ.get("BUNDLE_BACKEND_SUBNET", "172.29.240.0/24"))
+    trusted = [ipaddress.ip_network(item.strip()) for item in
+               os.environ.get("TRUSTED_PROXY_CIDRS", "").split(",") if item.strip()]
+except ValueError as error:
+    parser.error(str(error))
+private_ranges = [ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+if backend.num_addresses < 16 or not any(backend.subnet_of(network) for network in private_ranges):
+    parser.error("BUNDLE_BACKEND_SUBNET must be a private IPv4 subnet with at least 16 addresses")
+if any(network.prefixlen == 0 for network in trusted):
+    parser.error("TRUSTED_PROXY_CIDRS cannot trust the entire internet")
+proxy_ip, mas_ip, provider_ip = (str(backend[i]) for i in (2, 3, 4))
 retention = os.environ.get("RETENTION_WINDOW","7d")
 if not re.fullmatch(r"[1-9][0-9]*(?:ms|s|m|h|d|w|y)",retention):
     parser.error("invalid RETENTION_WINDOW")
@@ -55,9 +67,12 @@ if not re.fullmatch(r"[a-z0-9./:_-]+@sha256:[0-9a-f]{64}",provider):
     parser.error("DID_LOGIN_IMAGE needs an immutable digest")
 if not args.local_images and not re.fullmatch(re.escape(mirror) + r"/did-login:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}",provider):
     parser.error("DID_LOGIN_IMAGE must include the mirror, version and digest")
-env.update(DID_LOGIN_IMAGE=provider, SERVER_NAME=site, PRIVATE_SETTINGS=str(private),
+_, dynamic_range = backend.subnets()
+env.update(BUNDLE_DYNAMIC_RANGE=str(dynamic_range), BUNDLE_BACKEND_SUBNET=str(backend),
+           BUNDLE_PROXY_IP=proxy_ip, BUNDLE_MAS_IP=mas_ip, BUNDLE_PROVIDER_IP=provider_ip,
+           DID_LOGIN_IMAGE=provider, SERVER_NAME=site, PRIVATE_SETTINGS=str(private),
            OUTPUT=str(output), SOURCE_DIR=str(source), SERVICE_UID=str(os.getuid()), SERVICE_GID=str(os.getgid()))
-for path in [output, output / "synapse", output / "proxy"]:
+for path in [output, output / "synapse", output / "mas", output / "proxy"]:
     path.mkdir(mode=0o700,parents=True,exist_ok=True)
 def read(name):
     return json.loads((private/name).read_text())
@@ -97,25 +112,67 @@ if os.environ.get("PURGE_INTERVAL"):
         parser.error("invalid PURGE_INTERVAL")
     synapse["retention"]["purge_jobs"] = [{"interval":interval}]
 synapse["public_baseurl"] = f"https://matrix.{site}/"
-(output/"synapse/synapse.json").write_text(json.dumps(synapse))
-proxy = output/"proxy"
-(proxy/"server.json").write_text(json.dumps({"m.server":f"matrix.{site}:443"}))
-(proxy/"client.json").write_text(json.dumps({"m.homeserver":{"base_url":f"https://matrix.{site}"},namespace+".did_login":{"base_url":f"https://op.{site}","mode":"oidc","client_id":upstream["client_id"]}}))
+listeners = [l for l in synapse["listeners"] if l.get("port") == 8008 and l.get("type") == "http"]
+if len(listeners) != 1:
+    parser.error("Synapse needs one HTTP listener on port 8008")
+listeners[0]["x_forwarded"] = True
+mas["http"]["trusted_proxies"] = [proxy_ip + "/32"]
 tls = "listen 443 ssl; ssl_certificate /run/tls/cert.pem; ssl_certificate_key /run/tls/key.pem;"
 def route(location,content):
     return f"location {location} {{ {content} }}"
-def upstream(addr):
-    return f"proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_pass http://{addr};"
+http = ["access_log off;", "map_hash_bucket_size 128;", "limit_req_status 429;", "proxy_set_header Host $host;",
+        "proxy_set_header X-Forwarded-Proto https;", "proxy_set_header X-Forwarded-For $remote_addr;",
+        "proxy_set_header X-Real-IP $remote_addr;", 'proxy_set_header Forwarded "";']
+if trusted:
+    http.extend(f"set_real_ip_from {network};" for network in trusted)
+    http.extend(["real_ip_header X-Forwarded-For;", "real_ip_recursive on;"])
+
+# Use the transport peer before real-IP rewriting. A forwarded client address
+# can select a public bucket, but can never identify an internal service.
+def backchannel_key(zone, peer, routes):
+    key = f"${zone}_limit_key"
+    entries = [f'"{peer}:{method}:{path}" "";' for method, path in routes]
+    http.append('map "$realip_remote_addr:$request_method:$uri" ' + key +
+                ' { default $binary_remote_addr; ' + ' '.join(entries) + ' }')
+    return key
+
+provider_id = upstream.get("id", "")
+if not isinstance(provider_id, str) or not re.fullmatch(r"[0-7][0-9A-HJKMNP-TV-Z]{25}", provider_id, re.I | re.ASCII):
+    parser.error("MAS upstream requires its provider ULID for the logout route")
+provider_key = backchannel_key("provider", mas_ip, [
+    ("GET", "/.well-known/openid-configuration"), ("GET", "/jwks"),
+    ("POST", "/oauth/token"), ("GET", "/userinfo"), ("POST", "/userinfo"),
+])
+mas_key = backchannel_key("mas", provider_ip, [
+    ("POST", "/upstream/backchannel-logout/" + provider_id.upper()),
+])
+
+def proxy_to(addr, name, default, key="$binary_remote_addr"):
+    setting_name = "INGRESS_" + name.upper()
+    value = os.environ.get(setting_name, default)
+    if value == "off":
+        return f"proxy_pass http://{addr};"
+    match = re.fullmatch(r"([1-9][0-9]{0,4}):([1-9][0-9]{0,4})", value)
+    if not match:
+        parser.error(setting_name + " must be requests-per-second:burst or off")
+    rate, burst = match.groups()
+    http.append(f"limit_req_zone {key} zone={name}:10m rate={rate}r/s;")
+    return f"limit_req zone={name} burst={burst} nodelay; proxy_pass http://{addr};"
 wk = [route("= /.well-known/matrix/"+name,"default_type application/json; add_header Access-Control-Allow-Origin *; alias /config/"+name+".json;") for name in ["server","client"]]
 def server(hosts,routes):
     return "server { "+tls+" server_name "+hosts+"; "+" ".join(routes)+" }"
 hosts = [
-    server(site+" matrix."+site, wk + [route("/_matrix/",upstream("synapse:8008")),route("/source/","alias /source/;"),route("/","return 404;")]),
-    server("mas."+site,[route("^~ /api/admin","return 404;"),route("/",upstream("mas:8080"))]),
-    server("op."+site,[route("/",upstream("op:8090"))]),
+    server(site+" matrix."+site, wk + [route("/_matrix/",proxy_to("synapse:8008", "matrix", "50:100")),route("/source/","alias /source/;"),route("/","return 404;")]),
+    server("mas."+site,[route("^~ /api/admin","return 404;"),route("/",proxy_to("mas:8080", "mas", "20:60", mas_key))]),
+    server("op."+site,[route("/",proxy_to("op:8090", "provider", "10:30", provider_key))]),
 ]
-(proxy/"nginx.conf").write_text("events {} http { access_log off; "+" ".join(hosts)+" }")
 if any(re.search("[\\n\\r'$]",v) for v in env.values()):
     parser.error("unsupported character in Compose settings")
+(output/"mas/mas.json").write_text(json.dumps(mas))
+(output/"synapse/synapse.json").write_text(json.dumps(synapse))
+proxy = output/"proxy"
+(proxy/"server.json").write_text(json.dumps({"m.server":f"matrix.{site}:443"}))
+(proxy/"client.json").write_text(json.dumps({"m.homeserver":{"base_url":f"https://matrix.{site}"},namespace+".did_login":{"base_url":f"https://op.{site}","mode":"oidc","client_id":upstream["client_id"]}}))
+(proxy/"nginx.conf").write_text("events {} http { "+"\n".join(http + hosts)+" }")
 (output/"compose.env").write_text("".join(k+"='"+v+"'\n" for k,v in env.items()))
 print("Rendered the stock OIDC development bundle for "+site)

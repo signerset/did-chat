@@ -256,12 +256,18 @@ Keep Synapse and the MAS upstream base unmodified in the mirror. Build the produ
 
 | Group | Components | Who runs it |
 |---|---|---|
-| Homeserver bundle | Synapse, MAS, did-login, PostgreSQL, and a reverse proxy for TLS | Every homeserver operator, for example Wivity or another OMA3 member |
+| Homeserver bundle | Synapse, MAS, did-login, PostgreSQL, and a reverse proxy for TLS | Each participating homeserver operator |
 | App-side services | Sygnal and the wake gateway | The publisher of an app or agent integration. Sygnal holds that app's Apple push credentials, and clients register pushers pointing at these services, so every homeserver sends that app's pushes to them. Homeserver operators do not run them unless they publish their own app. |
 
 The provider holds its own signing keys, subject secret, operator credential and upstream client registration. It holds no MAS or Synapse admin credential.
 
 **Homeserver bundle: containers on any Linux VM.** The bundle is the same set of containers as `deploy/local` (§10.3), with production settings, run with Docker Compose. Any cloud or provider works (GCP, Azure, Hetzner, DigitalOcean, or on premises). An operator needs a domain, a VM, and one command, and one definition then covers development, CI, and production, with the pins and mirrors in §10.2 applying everywhere. Federation is delegated to port 443 through `/.well-known/matrix/server`, so no extra port is opened.
+
+Each member operates its own ingress. OMA3 hosts no infrastructure. The first milestone is one homeserver with an empty federation allowlist. Apps must be able to sign in and exchange messages there. The bundle's TLS proxy enforces independent per-address rates and immediate burst allowances for did-login (10 requests/s plus 30 burst), MAS (20/s plus 60), and Matrix (50/s plus 100). MAS’s server-side OIDC requests to did-login and did-login’s signed logout deliveries to MAS must remain available when client budgets are exhausted. nginx identifies these calls by transport peer, destination, method and route. Public callers of the same routes remain limited. It returns 429 on excess. Operators can tune or disable each budget. These starting values require workload qualification.
+
+nginx derives the address from the connecting peer by default. Only explicitly configured proxy addresses may supply a forwarded chain. nginx replaces incoming address headers with the resolved client address, which MAS and Synapse use on private listeners. An operator behind a load balancer must configure and verify its trusted hops. A cloud edge is optional. See the [bundle settings](../../../deploy/README.md#single-server-ingress).
+
+Before admitting another member, give federation and server-key traffic a budget independent of app traffic and qualify it with two homeservers. One peer address can represent many users.
 
 - **PostgreSQL:** a container, or a managed service for backups (Cloud SQL or Azure Database for PostgreSQL). Synapse needs its database created with the `C` locale.
 - **Media:** a persistent local volume, included in backups.

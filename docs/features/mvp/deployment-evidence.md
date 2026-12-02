@@ -1,5 +1,15 @@
 # Deployment validation
 
+## Single-server ingress, 2026-12-01
+
+`scripts/check stack --phase P3` exercised the rendered Compose bundle with an empty federation allowlist, pinned local images and verified cached source archives. Two independently admitted SDK clients signed in through did-login and MAS on the same homeserver. After a MAS refresh, the sender created an encrypted DM and the recipient joined and received the message.
+
+P3-11 checked the rendered default rates and bursts, then used low limits to reach 429 on all three services. A second client with a different socket address continued to receive 200 on each service. MAS and Synapse request logs showed the client address both directly and through an explicitly trusted second nginx proxy. With that proxy outside the trust list, the services recorded its socket address. Client-supplied address headers did not control the result. Disabling the limits admitted all six requests in each test burst. Invalid rates, a trust-all CIDR and an undersized backend subnet were rejected.
+
+P3-11 also ran benign requests from the MAS and did-login network namespaces until their ordinary per-address budgets returned 429. With that traffic continuing, two SDK clients signed in and exchanged an encrypted DM. The recipient successfully rotated its MAS refresh token. Locking that account through did-login’s private operator interface triggered a signed logout to MAS. Attempts to keep refreshing, retaining the latest token after every rotation, received `invalid_grant` within the ten-second test window. Public POST bursts to the same token and logout endpoints received 429 directly and through a trusted proxy, including when that proxy reported a client address equal to the reserved service address.
+
+These checks used local container addresses and a real second nginx instance. The operator still needs to verify client addressing on the deployed host and tune the rates for actual workload. Hosted edge services were outside this run. P3-12's dedicated federation budget and peer-load qualification gate the second member. `scripts/check mirror --phase P3` exited 77 because the operator mirror coordinates and mirrored provider digest were unavailable.
+
 ## Stock OIDC, 2026-11-30
 
 `scripts/check stack --phase P3` passed on loopback with the generic did-login release and digest-pinned stock peers. An issuer-admitted device signed up and synced through the real provider and MAS, renewed its session, and kept its Matrix device. The public proxy served verified source archives and rejected operator routes. Signed federation returned 200 for a listed server and 403 for an unlisted server. Sygnal loaded its isolated configuration with zero push recipients.

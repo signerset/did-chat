@@ -1,4 +1,6 @@
 """Validate the production definition with real upstream images and private local TLS fixtures."""
+from ingress import busy_backchannels, verify_logout
+
 import json
 import os
 from pathlib import Path
@@ -17,7 +19,7 @@ with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     port = str(sock.getsockname()[1])
 env = dict(os.environ, DID_CHAT_STACK_INSTANCE=instance, SERVER_NAME=site, DISCOVERY_NAMESPACE="test.siwk",
-           FEDERATION_MEMBERS="member.siwk.test", HTTPS_BIND="127.0.0.1:" + port)
+           FEDERATION_MEMBERS="", HTTPS_BIND="127.0.0.1:" + port)
 def run(args, **kwargs):
     return subprocess.run(args, env=env, check=True, **kwargs)
 def query(sql):
@@ -39,13 +41,22 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         refused = subprocess.run(render,env=without,capture_output=True)
         assert refused.returncode and b"SERVER_NAME is required" in refused.stderr
         run(render)
+        nginx = (output/"proxy/nginx.conf").read_text()
+        for name, rate, burst in [("matrix", 50, 100), ("mas", 20, 60), ("provider", 10, 30)]:
+            assert f"zone={name}:10m rate={rate}r/s;" in nginx
+            assert f"limit_req zone={name} burst={burst} nodelay;" in nginx
+        for setting, value in [("TRUSTED_PROXY_CIDRS", "0.0.0.0/0"), ("INGRESS_MAS", "0:1"),
+                               ("BUNDLE_BACKEND_SUBNET", "192.168.1.0/30")]:
+            result = subprocess.run(render, env={**env, setting: value}, capture_output=True)
+            assert result.returncode and setting.encode() in result.stderr
+            assert (output/"proxy/nginx.conf").read_text() == nginx
         config = output/"synapse/synapse.json"
         assert json.loads(config.read_text())["retention"]["default_policy"]["max_lifetime"] == "7d"
         env.update(RETENTION_WINDOW="15s",PURGE_INTERVAL="2s")
         run(render)
         settings = json.loads(config.read_text())
         assert settings["retention"]["default_policy"]["max_lifetime"]=="15s"
-        assert settings["federation_domain_whitelist"]==["member.siwk.test"]
+        assert settings["federation_domain_whitelist"]==[]
         run(["openssl","genpkey","-algorithm","ED25519","-out",work/"issuer.pem"])
         pem=run(["openssl","pkey","-in",work/"issuer.pem","-pubout"],capture_output=True,text=True).stdout
         trust = private/"provider/trusted-issuers.json"
@@ -58,17 +69,19 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         run(compose+["exec","-T","synapse","python","-c",script],input=json.dumps(payload).encode())
         assert query("SELECT datcollate || '/' || datctype FROM pg_database WHERE datname='synapse'")=="C/C"
         run(["cargo","test","--no-run","--locked","-p","did-chat-core","--test","matrix"])
-        run(["node","checks/P3/lifecycle.mjs",site,port,private,work])
-        data=json.loads((work/"measurement.json").read_text())
-        # IDs below are server-generated. Pass SQL literals with standard quoting.
-        def lit(s): return "'" + s.replace("'","''") + "'"
-        room = lit(data["room"])
-        before = lit(data["before"])
-        sql = "SELECT count(*) FROM event_json WHERE event_id="+before
-        snapshot=work/"before-purge.sql"
-        with snapshot.open("wb") as dest:
-            run(compose+["exec","-T","postgres","pg_dump","-U","postgres","--data-only","--table=event_json","synapse"],stdout=dest)
-        assert data["before"].encode() in snapshot.read_bytes()
+        with busy_backchannels(compose, site, private):
+            run(["node","checks/P3/lifecycle.mjs",site,port,private,work])
+            data=json.loads((work/"measurement.json").read_text())
+            # IDs below are server-generated. Pass SQL literals with standard quoting.
+            def lit(s): return "'" + s.replace("'","''") + "'"
+            room = lit(data["room"])
+            before = lit(data["before"])
+            sql = "SELECT count(*) FROM event_json WHERE event_id="+before
+            snapshot=work/"before-purge.sql"
+            with snapshot.open("wb") as dest:
+                run(compose+["exec","-T","postgres","pg_dump","-U","postgres","--data-only","--table=event_json","synapse"],stdout=dest)
+            assert data["before"].encode() in snapshot.read_bytes()
+            verify_logout(compose, private, work, site)
         for _ in range(60):
             if query(sql)=="0": break
             time.sleep(1)
@@ -89,6 +102,7 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
             media_files=sum(p.is_file() for p in data_files), backup_preserved=data["before"].encode() in snapshot.read_bytes(),
             synapse_log_lines=len(logs.splitlines()), log_contains_event_id=data["before"].encode() in logs,
             log_contains_message_body=b"disposable retention measurement" in logs)),flush=True)
+        run(["python3", "checks/P3/ingress.py", "didchat-"+instance, site, private, output, source])
     finally:
         if (output/"compose.env").exists():
             run(compose+["down","--volumes","--remove-orphans"])
