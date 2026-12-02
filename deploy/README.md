@@ -89,18 +89,13 @@ In a fresh SSH session, substitute your deployed domain and run the following. T
 cd /opt/did-chat
 server=chat.example.org
 state=/var/lib/did-chat-bundle
-started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 { deploy/operator invite --private-settings "$state/private" && deploy/operator invite --private-settings "$state/private"; } |
   docker run --rm -i did-chat-check:local "$server"
 ```
 
 A successful run exits zero after the recipient decrypts the test message, the client reads the matching encrypted event from the server, and MAS returns `invalid_grant` for a previously working refresh token following removal of the recipient’s original key. Every successful rotation replaces the token used for the next attempt. The two test accounts persist and count toward the issuer quota. The container discards its temporary device keys on exit.
 
-For public-certificate acceptance, use the public-CA bundle from step 4 and retain the successful MAS backchannel POST from the same run. The provider delivers the signed logout to the registered HTTPS URL using its own trust store. Confirm an HTTP 200 or 204 response for that route in the following output. Record the deployed image digests, time and result.
-
-```sh
-docker compose -p did-chat --env-file "$state/bundle/compose.env" -f deploy/compose.yaml logs --since "$started" mas | grep '/upstream/backchannel-logout/'
-```
+For hosted P3-14 acceptance, run this client against the public DNS names with the public-CA bundle from step 4. Record the deployed image digests, time, and successful client result.
 
 **6. Reload after renewal and upgrades.** The Certbot override mounts only this lineage's live and archive directories read-only. Certbot can replace its symlinks while the container runs. Install an executable deploy hook under `/etc/letsencrypt/renewal-hooks/deploy/` with the following contents, substituting your lineage and paths. For example, save it as `reload-did-chat` and run `sudo install -m 0755 reload-did-chat /etc/letsencrypt/renewal-hooks/deploy/70-did-chat`. Certbot runs it after successful renewal.
 

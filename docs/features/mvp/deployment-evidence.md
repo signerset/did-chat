@@ -4,7 +4,7 @@
 
 P3-14 ran the Docker-distributed client against a disposable bundle using normal container DNS and the fixture root mounted as the client image’s CA bundle. Two distinct operator invitations produced two accounts. The client matched the recipient's decrypted message to the sender, room, event ID and body, then read the same event from Synapse and verified its wire type was `m.room.encrypted`. A replacement key removed the recipient's original key. A retained, working MAS refresh token subsequently received `invalid_grant`, with each intervening successful rotation carried forward. The deployment and SDK checks use `org.oma3.chat.did_login`. CI and operator builds read the qualified provider revision from `deploy/did-root-auth.rev`.
 
-Public DNS and publicly issued certificate acceptance remain pending on the operator's staging server. The walkthrough uses the same container with its shipped CA roots and includes the server-side delivery log check.
+Public DNS and publicly issued certificate acceptance remain pending on the operator's staging server. The walkthrough uses the same container with its shipped CA roots and records the client result.
 
 ## Operator provisioning, 2026-12-01
 

@@ -51,6 +51,7 @@ did-chat numbers its own decisions and open decisions (D1). A number written wit
 | D3 | Stock upstream OIDC is the only implemented mode. Ordinary MAS refresh preserves the Matrix session. Production requires a finite lost-logout bound and fresh proof for every reset. |
 | D4 | (2026-11-24) did-root-auth’s permanent account ID is the original canonical signup DID (did-root-auth D26). Authorized replacement keys change credentials, not the account, OIDC subject or Matrix user. MAS imports the provider’s stored 64-character lowercase-hex subject verbatim as localpart; it never lowercases an arbitrary subject or automatically links a collision. Root delegation remains future work. |
 | D5 | Approve only the sign-in the client core initiated. Stock MAS is available for development. Production targets the MAS fork until a released upstream MAS passes the same gates with both controls enabled. Admin personal sessions remain a documented last resort. |
+| D6 | (2026-12-02, closes O2) All staging and production deployments use `org.oma3.chat.did_login` for discovery. Future did-chat event types use the `org.oma3.chat.` prefix. |
 
 ### 3.2 did-root-auth decisions that apply here
 
