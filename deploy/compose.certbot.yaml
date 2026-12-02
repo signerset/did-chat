@@ -1,0 +1,13 @@
+services:
+  tls:
+    volumes:
+      - type: bind
+        source: ${CERTBOT_ROOT:-/etc/letsencrypt}/live/${SERVER_NAME}
+        target: /etc/letsencrypt/live/${SERVER_NAME}
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CERTBOT_ROOT:-/etc/letsencrypt}/archive/${SERVER_NAME}
+        target: /etc/letsencrypt/archive/${SERVER_NAME}
+        read_only: true
+        bind: {create_host_path: false}

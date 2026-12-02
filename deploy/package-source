@@ -15,6 +15,9 @@ parser.add_argument("--cache", type=Path, help="directory containing mas-source.
 args = parser.parse_args()
 args.destination.mkdir(mode=0o700, parents=True, exist_ok=True)
 pins = json.loads(Path(__file__).with_name("images.json").read_text())
+expected = {"manifest.json"} | {f"{name}-{pins[name]['source']['revision']}.tar.gz" for name in ("mas", "synapse")}
+if any(item.name not in expected or not item.is_file() or item.is_symlink() for item in args.destination.iterdir()):
+    parser.error("use a dedicated public source directory for this release")
 manifest = []
 for component in ["mas", "synapse"]:
     pin = pins[component]
@@ -41,4 +44,7 @@ for component in ["mas", "synapse"]:
     manifest.append(dict(component=component, image=pin["upstream"] + "@" + pin["digest"],
         version=pin["version"], url=url, file=filename, **source))
 (args.destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+args.destination.chmod(0o755)
+for name in ["manifest.json", *(entry["file"] for entry in manifest)]:
+    (args.destination/name).chmod(0o644)
 print("Packaged both source archives with licences, notices, dependency locks and upstream build recipes.")

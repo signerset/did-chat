@@ -1,5 +1,17 @@
 # Deployment validation
 
+## Standalone operator client, 2026-12-02
+
+P3-14 ran the Docker-distributed client against a disposable bundle using normal container DNS and the fixture root mounted as the client image’s CA bundle. Two distinct operator invitations produced two accounts. The client matched the recipient's decrypted message to the sender, room, event ID and body, then read the same event from Synapse and verified its wire type was `m.room.encrypted`. A replacement key removed the recipient's original key. A retained, working MAS refresh token subsequently received `invalid_grant`, with each intervening successful rotation carried forward. The deployment and SDK checks use `org.oma3.chat.did_login`. CI and operator builds read the qualified provider revision from `deploy/did-root-auth.rev`.
+
+Public DNS and publicly issued certificate acceptance remain pending on the operator's staging server. The walkthrough uses the same container with its shipped CA roots and includes the server-side delivery log check.
+
+## Operator provisioning, 2026-12-01
+
+`scripts/check stack --phase P3` started the bundle from operator-generated private settings and a locally built did-login image addressed by image ID. Initialization ran twice. Two clients used separate four-minute invitations, the configured staging discovery namespace, real MAS sign-in and encrypted messaging. The existing P3-11 load and logout checks ran on those accounts. A separate local preparation with an independently supplied issuer installed only its public configuration. Re-running preparation on an existing directory failed and preserved its original keys.
+
+The public-CA render used the image trust store for MAS and omitted the custom CA variable for did-login. Inspection found 148 public CA certificates in the pinned MAS image. HTTPS sign-ins used a disposable private root. The renewal check used the Certbot live/archive directory layout, atomically changed both live symlinks on Linux, tested and reloaded nginx, and compared the certificate received over TLS against the renewed PEM. Hosted DNS, public certificate issuance and native app configuration are staging checks. The production security and registry gates remain open.
+
 ## Single-server ingress, 2026-12-01
 
 `scripts/check stack --phase P3` exercised the rendered Compose bundle with an empty federation allowlist, pinned local images and verified cached source archives. Two independently admitted SDK clients signed in through did-login and MAS on the same homeserver. After a MAS refresh, the sender created an encrypted DM and the recipient joined and received the message.

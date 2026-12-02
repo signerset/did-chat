@@ -2,7 +2,7 @@
 
 `deploy/local/stack up` builds and starts the full personal-session integration selected by I1 on loopback port 18543. `--second` uses a separate database, credentials and network on 18544. Keep the did-root-auth checkout beside did-chat so the pinned local crates are available to Cargo and Docker BuildKit. The provider image starts by the digest saved in the instance’s `image-pin` file. `deploy/local/stack stop` preserves local state. `deploy/local/stack clean` removes the named disposable instance.
 
-The local profile uses open signup for testing. The test discovery namespace is `test.siwk`. Its disposable Synapse operator bearer has a 24-hour lifetime. Production credential delivery and namespace assignment remain external.
+The local profile uses open signup for testing. The test discovery namespace is `org.oma3.chat`. Its disposable Synapse operator bearer has a 24-hour lifetime. Production credential delivery remains an operator responsibility.
 
 # Disposable Matrix peers
 

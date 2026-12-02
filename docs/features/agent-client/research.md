@@ -190,7 +190,7 @@ Emoji comparison is the fallback: the owner compares the emoji in the app with t
 
 ## 10. Control messages
 
-**Proposed:** typed, versioned control messages sent as custom Matrix event types (`<ns>.control.*`) in the verified owner–agent room. They are encrypted like any other message. The convention defines:
+**Proposed:** typed, versioned control messages sent as custom Matrix event types (`org.oma3.chat.control.*`) in the verified owner–agent room. They are encrypted like any other message. The convention defines:
 
 - an envelope with message ID, type, schema version, issuer, intended recipient, and revision;
 - the states `requested`, `received`, `applied`, `failed`, and `needs_attention`, each acknowledged by the recipient;

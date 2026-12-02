@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import tempfile
 import re
 
 here = Path(__file__).resolve().parent
@@ -13,6 +14,7 @@ parser.add_argument("--output", required=True, type=Path)
 parser.add_argument("--private-settings", required=True, type=Path)
 parser.add_argument("--source-dir", required=True, type=Path)
 parser.add_argument("--local-images", action="store_true", help="locally validate with digest-pinned upstream and local provider images")
+parser.add_argument("--certbot", action="store_true", help="use the live Certbot lineage mounted by compose.certbot.yaml")
 args = parser.parse_args()
 os.umask(0o077)
 
@@ -30,7 +32,9 @@ def domain(value):
     return value
 
 site = domain(setting("SERVER_NAME"))
-namespace = domain(setting("DISCOVERY_NAMESPACE"))
+namespace = "org.oma3.chat"
+if os.environ.get("DISCOVERY_NAMESPACE", namespace) != namespace:
+    parser.error("DISCOVERY_NAMESPACE must be org.oma3.chat")
 members = [domain(v.strip()) for v in os.environ.get("FEDERATION_MEMBERS", "").split(",") if v.strip()]
 # MAS trusts exactly the nginx container, including after a Compose restart.
 try:
@@ -63,7 +67,9 @@ for name, pin in pins.items():
     repo = pin["upstream"] if args.local_images else mirror + "/" + name
     env[name.upper()+"_IMAGE"] = f"{repo}:{pin['version']}@{pin['digest']}"
 provider = setting("DID_LOGIN_IMAGE")
-if not re.fullmatch(r"[a-z0-9./:_-]+@sha256:[0-9a-f]{64}",provider):
+if args.local_images and re.fullmatch(r"sha256:[0-9a-f]{64}", provider):
+    env["DID_LOGIN_PULL_POLICY"] = "never"
+elif not re.fullmatch(r"[a-z0-9./:_-]+@sha256:[0-9a-f]{64}",provider):
     parser.error("DID_LOGIN_IMAGE needs an immutable digest")
 if not args.local_images and not re.fullmatch(re.escape(mirror) + r"/did-login:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}",provider):
     parser.error("DID_LOGIN_IMAGE must include the mirror, version and digest")
@@ -72,8 +78,11 @@ env.update(BUNDLE_DYNAMIC_RANGE=str(dynamic_range), BUNDLE_BACKEND_SUBNET=str(ba
            BUNDLE_PROXY_IP=proxy_ip, BUNDLE_MAS_IP=mas_ip, BUNDLE_PROVIDER_IP=provider_ip,
            DID_LOGIN_IMAGE=provider, SERVER_NAME=site, PRIVATE_SETTINGS=str(private),
            OUTPUT=str(output), SOURCE_DIR=str(source), SERVICE_UID=str(os.getuid()), SERVICE_GID=str(os.getgid()))
-for path in [output, output / "synapse", output / "mas", output / "proxy"]:
+for path in [output, output / "synapse", output / "mas", output / "trust", output / "proxy"]:
     path.mkdir(mode=0o700,parents=True,exist_ok=True)
+if (private/"mas/ca.pem").is_file():
+    env.update(MAS_TRUST_BUNDLE="/config/ca.pem", DID_LOGIN_LOGOUT_CA_FILE="/run/trust/ca.pem")
+    (output/"trust").chmod(0o755)
 def read(name):
     return json.loads((private/name).read_text())
 synapse = read("synapse/synapse.json")
@@ -117,7 +126,11 @@ if len(listeners) != 1:
     parser.error("Synapse needs one HTTP listener on port 8008")
 listeners[0]["x_forwarded"] = True
 mas["http"]["trusted_proxies"] = [proxy_ip + "/32"]
-tls = "listen 443 ssl; ssl_certificate /run/tls/cert.pem; ssl_certificate_key /run/tls/key.pem;"
+cert, key = "/run/tls/cert.pem", "/run/tls/key.pem"
+if args.certbot:
+    lineage = f"/etc/letsencrypt/live/{site}"
+    cert, key = lineage+"/fullchain.pem", lineage+"/privkey.pem"
+tls = f"listen 443 ssl; ssl_certificate {cert}; ssl_certificate_key {key};"
 def route(location,content):
     return f"location {location} {{ {content} }}"
 http = ["access_log off;", "map_hash_bucket_size 128;", "limit_req_status 429;", "proxy_set_header Host $host;",
@@ -168,11 +181,20 @@ hosts = [
 ]
 if any(re.search("[\\n\\r'$]",v) for v in env.values()):
     parser.error("unsupported character in Compose settings")
+if "DID_LOGIN_LOGOUT_CA_FILE" in env:
+    with tempfile.NamedTemporaryFile(dir=output/"trust", delete=False) as bundle:
+        bundle.write((private/"mas/ca.pem").read_bytes())
+    os.chmod(bundle.name, 0o644)
+    os.replace(bundle.name, output/"trust/ca.pem")
 (output/"mas/mas.json").write_text(json.dumps(mas))
 (output/"synapse/synapse.json").write_text(json.dumps(synapse))
 proxy = output/"proxy"
 (proxy/"server.json").write_text(json.dumps({"m.server":f"matrix.{site}:443"}))
 (proxy/"client.json").write_text(json.dumps({"m.homeserver":{"base_url":f"https://matrix.{site}"},namespace+".did_login":{"base_url":f"https://op.{site}","mode":"oidc","client_id":upstream["client_id"]}}))
 (proxy/"nginx.conf").write_text("events {} http { "+"\n".join(http + hosts)+" }")
+# nginx workers serve these two public documents after dropping privileges.
+proxy.chmod(0o755)
+for name in ("server.json", "client.json"):
+    (proxy/name).chmod(0o644)
 (output/"compose.env").write_text("".join(k+"='"+v+"'\n" for k,v in env.items()))
 print("Rendered the stock OIDC development bundle for "+site)

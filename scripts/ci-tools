@@ -3,7 +3,7 @@
 set -eu
 test "$(uname -sm)" = "Linux x86_64"
 actual=$(git -C ../did-root-auth rev-parse HEAD)
-test "${DID_ROOT_AUTH_REV:-}" = "$actual" || { echo 'Set DID_ROOT_AUTH_REV to the exact compatible commit' >&2; exit 1; }
+test "$(cat deploy/did-root-auth.rev)" = "$actual" || { echo 'Provider checkout differs from deploy/did-root-auth.rev' >&2; exit 1; }
 dest="$PWD/.local/ci-bin"
 mkdir -p "$dest"
 tmpdir=$(mktemp -d)

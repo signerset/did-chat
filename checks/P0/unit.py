@@ -48,7 +48,12 @@ with tempfile.TemporaryDirectory() as directory:
 workflow = Path(".github/workflows/ci.yml")
 run("actionlint", str(workflow))
 commands = [line.strip()[5:] for line in workflow.read_text().splitlines() if line.strip().startswith("run: ")]
-require(commands == ["scripts/ci-tools", "scripts/check ci"], "P0-05: unexpected workflow commands")
+pin_step = 'echo "revision=$(cat deploy/did-root-auth.rev)" >> "$GITHUB_OUTPUT"'
+require(commands == [pin_step, "scripts/ci-tools", "scripts/check ci"], "P0-05: unexpected workflow commands")
+pin = Path("deploy/did-root-auth.rev").read_text().strip()
+require(len(pin) == 40 and all(c in "0123456789abcdef" for c in pin), "P0-05: invalid provider revision")
+require(run("git", "-C", "../did-root-auth", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip() == pin,
+        "P0-05: provider checkout differs from release pin")
 for command in commands:
     require(command in Path("README.md").read_text(), f"P0-05: undocumented command {command}")
 print("P0-02 through P0-05 passed")

@@ -82,7 +82,7 @@ A client never switches profiles on error. Keep production blocked until the sel
 
 - [ ] Pin did-root-auth's `did-login` crate and its conformance tests at an exact version or git revision, under the MVP plan's pin check (P0-03).
 - [x] Register MAS with pairwise subjects and required back-channel logout. Use its approved upstream client authentication and a separate public native client with PKCE. I1-23 remains blocked.
-- [x] Serve the provider base URL, `mode: oidc` and upstream client ID through trusted Matrix discovery. Use the test namespace until O2.
+- [x] Serve the provider base URL, `mode: oidc` and upstream client ID through trusted Matrix discovery. Use org.oma3.chat.did_login in every deployment (O2, decided).
 - [x] Build the stock provider from the sibling checkout for local tests. Keep provider operator access private.
 
 | # | Test | Runs |

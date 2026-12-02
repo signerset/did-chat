@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import time
@@ -14,11 +15,11 @@ import time
 instance = "p3-" + secrets.token_hex(4)
 site = instance + ".siwk.test"
 root = Path(".").resolve()
-private = root / ".local" / ("oidc-" + instance)
+fixture = root / ".local" / ("oidc-" + instance)
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     port = str(sock.getsockname()[1])
-env = dict(os.environ, DID_CHAT_STACK_INSTANCE=instance, SERVER_NAME=site, DISCOVERY_NAMESPACE="test.siwk",
+env = dict(os.environ, DID_CHAT_STACK_INSTANCE=instance, SERVER_NAME=site, DISCOVERY_NAMESPACE="org.oma3.chat",
            FEDERATION_MEMBERS="", HTTPS_BIND="127.0.0.1:" + port)
 def run(args, **kwargs):
     return subprocess.run(args, env=env, check=True, **kwargs)
@@ -27,13 +28,20 @@ def query(sql):
                capture_output=True,text=True).stdout.strip()
 with tempfile.TemporaryDirectory(dir=root/".local") as folder:
     work = Path(folder)
+    private = work/"operator"
     output = work/"settings"
     source = work/"sources"
     compose = ["docker","compose","-p","didchat-"+instance,"--env-file",str(output/"compose.env"),"-f","deploy/compose.yaml"]
     render = ["deploy/render","--private-settings",private,"--output",output,"--source-dir",source,"--local-images"]
     try:
         run(["deploy/local/stack","image"])
-        env["DID_LOGIN_IMAGE"] = (private/"image-pin").read_text()
+        env["DID_LOGIN_IMAGE"] = run(["docker","image","inspect","--format","{{.Id}}",
+                                     (fixture/"image-pin").read_text()],capture_output=True,text=True).stdout.strip()
+        run(["deploy/operator","prepare","--server-name",site,"--test-accounts","5","--private-settings",private])
+        # Only the local HTTPS certificate and probe metadata come from the disposable fixture.
+        shutil.copytree(fixture/"tls", private/"tls", dirs_exist_ok=True)
+        shutil.copytree(fixture/"probe", private/"probe")
+        (private/"image-pin").write_text(env["DID_LOGIN_IMAGE"])
         cache = os.environ.get("DID_CHAT_SOURCE_CACHE")
         run(["deploy/package-source",source] + (["--cache",cache] if cache else []))
         without = dict(env)
@@ -41,6 +49,10 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         refused = subprocess.run(render,env=without,capture_output=True)
         assert refused.returncode and b"SERVER_NAME is required" in refused.stderr
         run(render)
+        public_config = json.loads(run(compose+["config","--format","json"],capture_output=True).stdout)["services"]
+        assert not public_config["op"]["environment"].get("DID_LOGIN_LOGOUT_CA_FILE")
+        assert public_config["mas"]["environment"]["SSL_CERT_FILE"] == "/etc/ssl/certs/ca-certificates.crt"
+        shutil.copyfile(fixture/"mas/ca.pem", private/"mas/ca.pem")
         nginx = (output/"proxy/nginx.conf").read_text()
         for name, rate, burst in [("matrix", 50, 100), ("mas", 20, 60), ("provider", 10, 30)]:
             assert f"zone={name}:10m rate={rate}r/s;" in nginx
@@ -57,18 +69,23 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         settings = json.loads(config.read_text())
         assert settings["retention"]["default_policy"]["max_lifetime"]=="15s"
         assert settings["federation_domain_whitelist"]==[]
-        run(["openssl","genpkey","-algorithm","ED25519","-out",work/"issuer.pem"])
-        pem=run(["openssl","pkey","-in",work/"issuer.pem","-pubout"],capture_output=True,text=True).stdout
-        trust = private/"provider/trusted-issuers.json"
-        trust.chmod(0o644)
-        trust.write_text(json.dumps([dict(issuer="disposable",kid="test",alg="EdDSA",limit=5,public_pem=pem)]))
-        trust.chmod(0o444)
         run(compose+["up","-d","--wait","--wait-timeout","120"])
-        payload=dict(credential=(private/"provider/operator-credential").read_text(),service=json.loads((private/"broker.json").read_text()))
-        script=(root/"deploy/local/broker.py").read_text()
-        run(compose+["exec","-T","synapse","python","-c",script],input=json.dumps(payload).encode())
+        initialize = ["deploy/operator","initialize","--project-name","didchat-"+instance,"--env-file",output/"compose.env","--private-settings",private]
+        run(initialize)
+        run(initialize)
         assert query("SELECT datcollate || '/' || datctype FROM pg_database WHERE datname='synapse'")=="C/C"
         run(["cargo","test","--no-run","--locked","-p","did-chat-core","--test","matrix"])
+        client_image = "didchat-check:"+instance
+        run(["docker","buildx","build","--load","-t",client_image,"--build-context","provider=../did-root-auth",
+             "-f","deploy/check-client.Dockerfile","."])
+        ca = work/"client-ca.pem"
+        shutil.copyfile(private/"mas/ca.pem", ca)
+        ca.chmod(0o444)
+        invitations = [run(["deploy/operator","invite","--private-settings",private], capture_output=True).stdout
+                       for _ in range(2)]
+        run(["docker","run","--rm","-i","--network","didchat-"+instance+"_backend",
+             "-v",f"{ca}:/etc/ssl/certs/ca-certificates.crt:ro",client_image,site],
+            input=b"".join(invitations))
         with busy_backchannels(compose, site, private):
             run(["node","checks/P3/lifecycle.mjs",site,port,private,work])
             data=json.loads((work/"measurement.json").read_text())
@@ -103,10 +120,47 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
             synapse_log_lines=len(logs.splitlines()), log_contains_event_id=data["before"].encode() in logs,
             log_contains_message_body=b"disposable retention measurement" in logs)),flush=True)
         run(["python3", "checks/P3/ingress.py", "didchat-"+instance, site, private, output, source])
+        # Exercise the Certbot layout, including symlink replacement on renewal.
+        certroot = work/"letsencrypt"
+        live = certroot/"live"/site
+        archive = certroot/"archive"/site
+        live.mkdir(parents=True)
+        archive.mkdir(parents=True)
+        for name, file in [("fullchain", "cert"), ("privkey", "key")]:
+            shutil.copyfile(private/f"tls/{file}.pem", archive/f"{name}1.pem")
+            (live/f"{name}.pem").symlink_to(f"../../archive/{site}/{name}1.pem")
+        env["CERTBOT_ROOT"] = str(certroot)
+        run(render+["--certbot"])
+        cert_compose = compose+["-f","deploy/compose.certbot.yaml"]
+        run(cert_compose+["up","-d","--no-deps","--wait","tls"])
+        def certificate():
+            return ssl.get_server_certificate(("127.0.0.1", int(port)))
+        assert certificate().strip() == (archive/"fullchain1.pem").read_text().strip()
+        run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN="+site,
+             "-keyout",archive/"privkey2.pem","-out",archive/"fullchain2.pem"], stderr=subprocess.DEVNULL)
+        # Model Certbot's Linux-side renames. Docker Desktop may cache a macOS-side
+        # symlink replacement even though the Linux mount still sees the old link.
+        image = json.loads(run(cert_compose+["config","--format","json"],capture_output=True).stdout)["services"]["tls"]["image"]
+        rotate = 'for name in fullchain privkey; do ln -s "../../archive/$1/${name}2.pem" "$name.next"; mv -Tf "$name.next" "$name.pem"; done'
+        run(["docker","run","--rm","--network","none","-v",str(live)+":/live","-w","/live","--entrypoint","sh",
+             image,"-ec",rotate,"renew",site])
+        cert_path = f"/etc/letsencrypt/live/{site}/fullchain.pem"
+        renewed = (archive/"fullchain2.pem").read_text().strip()
+        assert run(cert_compose+["exec","-T","tls","cat",cert_path],capture_output=True,text=True).stdout.strip() == renewed
+        assert cert_path in (output/"proxy/nginx.conf").read_text()
+        for action in (["-t"], ["-s","reload"]):
+            run(cert_compose+["exec","-T","tls","nginx","-c","/config/nginx.conf",*action])
+        for _ in range(30):
+            if certificate().strip() == (archive/"fullchain2.pem").read_text().strip():
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError("nginx did not serve the renewed certificate")
+        print("P3-13 operator bootstrap, invitations and local Certbot renewal passed.", flush=True)
     finally:
         if (output/"compose.env").exists():
             run(compose+["down","--volumes","--remove-orphans"])
-        if private.exists():shutil.rmtree(private)
+        if fixture.exists():shutil.rmtree(fixture)
 
 run(["python3","checks/P3/federation.py"])
 run(["python3","checks/P3/push.py"])

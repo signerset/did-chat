@@ -1,4 +1,4 @@
-"""Initialize a disposable did-login through its private operator listener."""
+"""Initialize a did-login through its private operator listener."""
 import json
 import sys
 import time
@@ -14,26 +14,36 @@ def operator(credential, operation, **fields):
         return json.load(response)
 
 
-def configure(payload):
+def wait_ready():
     for _ in range(60):
         try:
             with urlopen("http://op:8090/ready", timeout=2):
                 break
         except OSError:
             time.sleep(1)
+    else:
+        raise SystemExit("did-login readiness timed out")
+
+
+def configure(payload):
+    wait_ready()
     with urlopen("http://op:8090/jwks", timeout=5) as response:
         keys = json.load(response)["keys"]
     credential = payload["credential"]
-    if not keys:
-        key = operator(credential, "publish_key", algorithm="RS256")
-        operator(credential, "activate_key", kid=key["kid"])
+    if not payload.get("active", keys):
+        kid = payload.get("pending") or operator(credential, "publish_key", algorithm="RS256")["kid"]
+        operator(credential, "activate_key", kid=kid)
     try:
         operator(credential, "register_service", **payload["service"])
     except HTTPError as exc:
         if exc.code != 409 or json.load(exc).get("error") != "registration_conflict":
             raise
-        operator(credential, "change_service", **payload["service"])
+        if "active" not in payload:
+            operator(credential, "change_service", **payload["service"])
 
 
 if __name__ == "__main__":
-    configure(json.load(sys.stdin))
+    if sys.argv[1:] == ["--ready"]:
+        wait_ready()
+    else:
+        configure(json.load(sys.stdin))

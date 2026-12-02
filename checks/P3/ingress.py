@@ -94,7 +94,7 @@ with tempfile.NamedTemporaryFile() as ca:
 
 
 def check(project, site, private, output, source):
-    env = dict(os.environ, SERVER_NAME=site, DISCOVERY_NAMESPACE="test.siwk",
+    env = dict(os.environ, SERVER_NAME=site, DISCOVERY_NAMESPACE=os.environ.get("DISCOVERY_NAMESPACE","org.oma3.chat"),
                DID_LOGIN_IMAGE=(private/"image-pin").read_text().strip())
     render = ["deploy/render", "--local-images", "--private-settings", private,
               "--output", output, "--source-dir", source]

@@ -8,7 +8,7 @@ final class ProbeSigner: DeviceSigner {
 
 @main struct Consumer {
     static func main() async throws {
-        let config = ConnectionSettings(trustedHomeserver: "http://invalid.local", discoveryNamespace: "test.siwk",
+        let config = ConnectionSettings(trustedHomeserver: "http://invalid.local", discoveryNamespace: "org.oma3.chat",
             storeDirectory: FileManager.default.temporaryDirectory.path, trustedCaPem: nil,
             crossSignedSenders: nil, crossSignedRecipients: nil)
         do {

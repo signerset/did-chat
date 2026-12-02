@@ -164,7 +164,7 @@ The production core requires a supported headless route on MAS that binds fresh 
 ```json
 {
   "m.homeserver": { "base_url": "https://matrix.example.org" },
-  "<ns>.did_login": {
+  "org.oma3.chat.did_login": {
     "base_url": "https://login.example.org",
     "mode": "oidc",
     "client_id": "<MAS's client ID at did-login>"
@@ -172,7 +172,7 @@ The production core requires a supported headless route on MAS that binds fresh 
 }
 ```
 
-`mode` must be `oidc`; `client_id` is MAS’s registration at did-login. The static public native client at MAS is `01J00000000000000000000003` with HTTPS fragment callback `<MAS issuer origin>/native/callback`. `<ns>` is the reverse-DNS namespace for this key (open decision O2). The `audience` a client signs, and the rule that no link or remote server replaces a homeserver the user already trusts, are in did-root-auth §7.10. With §4.1, the client also signs an authorization request only when MAS's redirect lands on the authorization endpoint named in this did-login's discovery document, and the response names that did-login as `issuer` and this `client_id` (SIWK §3.6.1, did-root-auth §9). **Proposed:** publishing `client_id` lets the core check it, so a sign-in another service started at the same did-login cannot be passed off as MAS's.
+`mode` must be `oidc`; `client_id` is MAS’s registration at did-login. The static public native client at MAS is `01J00000000000000000000003` with HTTPS fragment callback `<MAS issuer origin>/native/callback`. O2 is closed. Every staging and production deployment uses `org.oma3.chat` for discovery and as the prefix for future did-chat event types. The `audience` a client signs, and the rule that no link or remote server replaces a homeserver the user already trusts, are in did-root-auth §7.10. With §4.1, the client also signs an authorization request only when MAS's redirect lands on the authorization endpoint named in this did-login's discovery document, and the response names that did-login as `issuer` and this `client_id` (SIWK §3.6.1, did-root-auth §9). **Proposed:** publishing `client_id` lets the core check it, so a sign-in another service started at the same did-login cannot be passed off as MAS's.
 
 ## 8. Synapse and MAS configuration
 
@@ -202,11 +202,10 @@ Moved from did-root-auth §16 where they concern Matrix.
 
 ## 10. Open decisions
 
-These are did-chat's own open decisions (MVP §3, D1). O2, O5, and O7 kept the numbers they had in did-root-auth §17, where they were first recorded; O16 and O17 were first recorded here. Each is unrelated to the did-root-auth open decision with the same number.
+These are did-chat's own open decisions (MVP §3, D1). O5 and O7 kept the numbers they had in did-root-auth §17, where they were first recorded; O16 and O17 were first recorded here. Each is unrelated to the did-root-auth open decision with the same number.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| O2 | The reverse-DNS namespace for the discovery key (`<ns>`, §7), which must be a domain the project controls. | Choose with the OMA3 governance question in mind. |
 | O5 | Assertion grant at MAS | Optional enhancement independent of the production gates (§4.3). |
 | O7 | Approval-mode signup | Applies only to upstream OIDC. Pending accounts must receive no provider token. Validate the provider’s support before enabling it. |
 | O16 | Session renewal | MAS refreshes its own tokens until the configured production deadline. Continuing after the deadline requires fresh DID sign-in on the same device. Both cookie and refresh paths must meet I1-23. did-root-auth D18. |

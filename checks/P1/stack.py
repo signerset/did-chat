@@ -56,7 +56,7 @@ try:
         well_known = state/"tls/matrix-client.json"
         original = json.loads(well_known.read_text())
         mismatch = json.loads(well_known.read_text())
-        mismatch["test.siwk.did_login"]["client_id"] = "another-service"
+        mismatch["org.oma3.chat.did_login"]["client_id"] = "another-service"
         well_known.write_text(json.dumps(mismatch))
         test("reject_wrong_broker")
         well_known.write_text(json.dumps(original))
@@ -77,8 +77,8 @@ try:
         test("reject_wrong_broker")
         for extension in [None,{"mode":"unknown"},{"mode":"oidc"}]:
             doc = json.loads(well_known.read_text())
-            doc.pop("test.siwk.did_login",None)
-            if extension is not None: doc["test.siwk.did_login"]=extension
+            doc.pop("org.oma3.chat.did_login",None)
+            if extension is not None: doc["org.oma3.chat.did_login"]=extension
             well_known.write_text(json.dumps(doc))
             test("reject_profile")
 finally:

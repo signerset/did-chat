@@ -19,7 +19,7 @@ services:
     command: ["server","-c","/rendered/mas.json"]
     user: "${SERVICE_UID}:${SERVICE_GID}"
     environment:
-      SSL_CERT_FILE: /config/ca.pem
+      SSL_CERT_FILE: ${MAS_TRUST_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
     volumes:
       - ${PRIVATE_SETTINGS}/mas:/config:ro
       - ${OUTPUT}/mas:/rendered:ro
@@ -46,6 +46,7 @@ services:
       timeout: 4s
       retries: 45
   op:
+    pull_policy: ${DID_LOGIN_PULL_POLICY:-missing}
     image: ${DID_LOGIN_IMAGE:?run deploy/render}
     environment:
       DID_LOGIN_ISSUER: https://op.${SERVER_NAME:?SERVER_NAME is required}
@@ -57,12 +58,12 @@ services:
       DID_LOGIN_SIGNUP_MODES: ${SIGNUP_MODES:-issuer}
       DID_LOGIN_ISSUER_KEYS_FILE: /run/provider/trusted-issuers.json
       DID_LOGIN_REQUIRE_LOGOUT: "true"
-      DID_LOGIN_LOGOUT_CA_FILE: /run/chat-ca.pem
+      DID_LOGIN_LOGOUT_CA_FILE:
     volumes:
       - ${PRIVATE_SETTINGS}/provider/db-password:/run/provider/db-password:ro
       - ${PRIVATE_SETTINGS}/provider/operator-credential:/run/provider/operator-credential:ro
       - ${PRIVATE_SETTINGS}/provider/trusted-issuers.json:/run/provider/trusted-issuers.json:ro
-      - ${PRIVATE_SETTINGS}/mas/ca.pem:/run/chat-ca.pem:ro
+      - ${OUTPUT}/trust:/run/trust:ro
       - provider_private:/var/lib/did-login
     networks:
       backend:
@@ -74,8 +75,7 @@ services:
     command: ["nginx","-c","/config/nginx.conf","-g","daemon off;"]
     volumes:
       - ${OUTPUT}/proxy:/config:ro
-      - ${PRIVATE_SETTINGS}/tls/cert.pem:/run/tls/cert.pem:ro
-      - ${PRIVATE_SETTINGS}/tls/key.pem:/run/tls/key.pem:ro
+      - ${PRIVATE_SETTINGS}/tls:/run/tls:ro
       - ${SOURCE_DIR:?recipient source directory required}:/source:ro
     ports: ["${HTTPS_BIND:-0.0.0.0:443}:443"]
     networks:

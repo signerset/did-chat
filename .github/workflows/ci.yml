@@ -13,17 +13,18 @@ jobs:
         with:
           persist-credentials: false
           path: did-chat
+      - name: Read the qualified provider revision
+        id: provider
+        run: echo "revision=$(cat deploy/did-root-auth.rev)" >> "$GITHUB_OUTPUT"
       - name: Check out the compatible sign-in crates
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: wivity/did-root-auth
-          ref: ${{ vars.DID_ROOT_AUTH_REV }}
+          repository: signerset/did-root-auth
+          ref: ${{ steps.provider.outputs.revision }}
           path: did-root-auth
           persist-credentials: false
           token: ${{ secrets.DID_ROOT_AUTH_READ_TOKEN || github.token }}
       - name: Install validation tools
-        env:
-          DID_ROOT_AUTH_REV: ${{ vars.DID_ROOT_AUTH_REV }}
         run: scripts/ci-tools
       - name: Run local checks
         run: scripts/check ci

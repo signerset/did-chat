@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Provision a homeserver's private settings and issue operator-managed admissions."""
+import argparse
+import base64
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import hashlib
+import subprocess
+import tempfile
+import time
+
+from service_settings import registration, services
+
+here = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser(description=__doc__)
+commands = parser.add_subparsers(dest="command", required=True)
+prepare = commands.add_parser("prepare")
+prepare.add_argument("--server-name", required=True)
+policy = prepare.add_mutually_exclusive_group(required=True)
+policy.add_argument("--trusted-issuers", type=Path, help="authorized production issuer configuration")
+policy.add_argument("--test-accounts", type=int, help="create an operator-only staging issuer with this account limit")
+init = commands.add_parser("initialize")
+init.add_argument("--project-name", default="did-chat")
+init.add_argument("--env-file", required=True, type=Path)
+invite = commands.add_parser("invite")
+for cmd in (prepare, invite, init):
+    cmd.add_argument("--private-settings", required=True, type=Path)
+args = parser.parse_args()
+private = args.private_settings.resolve()
+os.umask(0o077)
+
+
+def generate(stage, site):
+    for name in ("pg", "data", "mas", "synapse", "provider", "tls"):
+        (stage/name).mkdir()
+    def save(name, value):
+        (stage/name).write_text(value if isinstance(value, str) else json.dumps(value, indent=2))
+    passwords = {name: secrets.token_hex(32) for name in ("mas", "syn", "admin", "provider")}
+    for name, password in passwords.items():
+        save("pg/"+name+"-password", password)
+    # The postgres entrypoint changes uid before reading its bind mount.
+    (stage/"pg").chmod(0o755)
+    for path in (stage/"pg").iterdir():
+        path.chmod(0o444)
+    broker_secret = secrets.token_hex(32)
+    subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+                    "-out", stage/"mas/rsa.pem"], check=True)
+    services(save, site, passwords, secrets.token_hex(32), broker_secret)
+    save("broker.json", registration(site, broker_secret))
+    save("provider/db-password", passwords["provider"])
+    save("provider/operator-credential", secrets.token_hex(32))
+    if args.test_accounts is not None:
+        if args.test_accounts < 1:
+            parser.error("--test-accounts must be positive")
+        key = stage/"admission-key.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
+        pem = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout"], text=True)
+        issuers = [dict(issuer=site, kid="staging", alg="EdDSA", public_pem=pem, limit=args.test_accounts)]
+    else:
+        issuers = json.loads(args.trusted_issuers.read_text())
+        if not isinstance(issuers, list) or not issuers:
+            parser.error("supply at least one authorized issuer")
+    save("provider/trusted-issuers.json", issuers)
+    for path in (stage/"provider").iterdir():
+        path.chmod(0o444)  # Individually mounted into did-login, uid 65532.
+
+
+if args.command == "prepare":
+    site = args.server_name
+    if len(site) > 253 or "." not in site or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", s)
+                                                      for s in site.split(".")):
+        parser.error("invalid server name")
+    if private.exists():
+        parser.error("private settings already exist")
+    with tempfile.TemporaryDirectory(dir=private.parent) as temp:
+        stage = Path(temp)/"settings"
+        stage.mkdir()
+        generate(stage, site)
+        stage.rename(private)
+
+elif args.command == "invite":
+    def encode(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+    site = json.loads((private/"synapse/synapse.json").read_text())["server_name"]
+    now = int(time.time())
+    fields = [dict(alg="EdDSA", kid="staging", typ="siwk-admission+jwt"),
+              dict(iss=site, aud="https://op."+site, jti=secrets.token_urlsafe(24), iat=now, exp=now+240)]
+    data = b".".join(encode(json.dumps(item).encode()) for item in fields)
+    with tempfile.NamedTemporaryFile() as msg:
+        msg.write(data)
+        msg.flush()
+        sig = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey",
+                                       private/"admission-key.pem", "-in", msg.name])
+    print((data+b"."+encode(sig)).decode())
+
+else:
+    compose = ["docker", "compose", "-p", args.project_name, "--env-file", args.env_file, "-f", here/"compose.yaml"]
+    with (private/".initialize.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # JWKS also includes published and recently retired keys. Check the actual signing state.
+        sql = "SELECT kid FROM oidc_keys WHERE algorithm='RS256' AND state='active'"
+        def query(sql):
+            return subprocess.check_output(compose+["exec", "-T", "postgres", "psql", "-XAt", "-U", "postgres",
+                "-d", "didlogin", "-v", "ON_ERROR_STOP=1", "-c", sql], text=True).strip()
+        bootstrap = compose+["exec", "-T", "synapse", "python", "-c", (here/"local/broker.py").read_text()]
+        subprocess.run(bootstrap+["--ready"], check=True)
+        service = json.loads((private/"broker.json").read_text())
+        stored = query("SELECT json_build_array(registration,secret_hash) FROM oidc_clients WHERE client_id='mas'")
+        if stored:
+            reg, digest = json.loads(stored)
+            expected = base64.urlsafe_b64encode(hashlib.sha256(service["client_secret"].encode()).digest()).decode().rstrip("=")
+            if digest != expected or any(reg.get(k) != v for k, v in service["registration"].items()):
+                parser.error("existing MAS registration differs from these private settings")
+        active = query(sql)
+        pending = query("SELECT kid FROM oidc_keys WHERE algorithm='RS256' AND state='published' ORDER BY kid LIMIT 1")
+        payload = dict(credential=(private/"provider/operator-credential").read_text(),
+                       service=service, active=active, pending=pending)
+        subprocess.run(bootstrap,
+                       input=json.dumps(payload), text=True, check=True)
