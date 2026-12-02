@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         assert refused.returncode and b"SERVER_NAME is required" in refused.stderr
         run(render)
         public_config = json.loads(run(compose+["config","--format","json"],capture_output=True).stdout)["services"]
+        assert all(service["restart"] == "unless-stopped" for service in public_config.values())
         assert not public_config["op"]["environment"].get("DID_LOGIN_LOGOUT_CA_FILE")
         assert public_config["mas"]["environment"]["SSL_CERT_FILE"] == "/etc/ssl/certs/ca-certificates.crt"
         shutil.copyfile(fixture/"mas/ca.pem", private/"mas/ca.pem")
@@ -74,17 +75,42 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         run(initialize)
         run(initialize)
         assert query("SELECT datcollate || '/' || datctype FROM pg_database WHERE datname='synapse'")=="C/C"
+        ca = work/"client-ca.pem"
+        shutil.copyfile(private/"mas/ca.pem", ca)
+        ca.chmod(0o444)
+        network = ["--network", "didchat-"+instance+"_backend"]
+        ca_mount = ["-v", f"{ca}:/etc/ssl/certs/ca-certificates.crt:ro"]
+        run(["docker", "run", "--rm", *network, *ca_mount, "-e", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+             "-v", f"{root}/deploy/check-public:/check-public:ro", "--entrypoint", "python",
+             public_config["synapse"]["image"], "/check-public", site])
+
         run(["cargo","test","--no-run","--locked","-p","did-chat-core","--test","matrix"])
         client_image = "didchat-check:"+instance
         run(["docker","buildx","build","--load","-t",client_image,"--build-context","provider=../did-root-auth",
              "-f","deploy/check-client.Dockerfile","."])
-        ca = work/"client-ca.pem"
-        shutil.copyfile(private/"mas/ca.pem", ca)
-        ca.chmod(0o444)
+
+        def discovery_failure(server_name, trust, reason):
+            result = subprocess.run(["docker", "run", "--rm", "-i", *network, *trust, client_image, server_name],
+                                    env=env, input="unused-one\nunused-two\n", capture_output=True, text=True)
+            assert result.returncode and f"https://matrix.{server_name}/.well-known/matrix/client" in result.stderr, result.stderr
+            assert reason in result.stderr.lower(), result.stderr
+
+        discovery_failure("nonexistent.invalid", ca_mount, "dns")
+        discovery_failure(site, [], "certificate")
+        document = output/"proxy/client.json"
+        original = document.read_bytes()
+        try:
+            document.unlink()
+            discovery_failure(site, ca_mount, "http 404")
+            document.write_text(json.dumps({"m.homeserver": {"base_url": "https://matrix."+site}}))
+            document.chmod(0o644)
+            discovery_failure(site, ca_mount, "missing org.oma3.chat.did_login")
+        finally:
+            document.write_bytes(original)
+            document.chmod(0o644)
         invitations = [run(["deploy/operator","invite","--private-settings",private], capture_output=True).stdout
                        for _ in range(2)]
-        run(["docker","run","--rm","-i","--network","didchat-"+instance+"_backend",
-             "-v",f"{ca}:/etc/ssl/certs/ca-certificates.crt:ro",client_image,site],
+        run(["docker","run","--rm","-i", *network, *ca_mount, client_image,site],
             input=b"".join(invitations))
         with busy_backchannels(compose, site, private):
             run(["node","checks/P3/lifecycle.mjs",site,port,private,work])

@@ -121,3 +121,4 @@ else:
                        service=service, active=active, pending=pending)
         subprocess.run(bootstrap,
                        input=json.dumps(payload), text=True, check=True)
+        print("did-login initialization complete: active RS256 signing key and MAS registration.")

@@ -48,6 +48,8 @@ pub enum Error {
     SignIn(#[from] did_login_client::Error),
     #[error("invalid or changed trusted discovery")]
     Discovery,
+    #[error("discovery at {url}: {reason}")]
+    DiscoveryDocument { url: Url, reason: String },
     #[error("unsupported Matrix sign-in profile")]
     Profile,
     #[error("invalid session or identifier")]
@@ -102,6 +104,42 @@ fn secure(raw: &str) -> Result<Url> {
     }
     Ok(u)
 }
+struct DiscoveryDocument {
+    url: Url,
+    value: Value,
+}
+impl DiscoveryDocument {
+    async fn fetch(http: &reqwest::Client, url: Url) -> Result<Self> {
+        let response = http.get(url.clone()).send().await?;
+        if !response.status().is_success() {
+            return Err(Error::DiscoveryDocument {
+                url,
+                reason: format!("HTTP {}", response.status()),
+            });
+        }
+        let value = serde_json::from_slice(&response.bytes().await?).map_err(|error| {
+            Error::DiscoveryDocument {
+                url: url.clone(),
+                reason: format!("invalid JSON: {error}"),
+            }
+        })?;
+        Ok(Self { url, value })
+    }
+
+    fn invalid(&self, reason: String) -> Error {
+        Error::DiscoveryDocument {
+            url: self.url.clone(),
+            reason,
+        }
+    }
+
+    fn https_field(&self, label: &str, value: &Value) -> Result<Url> {
+        let raw = value
+            .as_str()
+            .ok_or_else(|| self.invalid(format!("missing or invalid {label}")))?;
+        secure(raw).map_err(|_| self.invalid(format!("invalid HTTPS URL in {label}")))
+    }
+}
 fn account_store(dir: &Path) -> Result<Connection> {
     let db = Connection::open(dir.join("core.sqlite")).map_err(|_| Error::Storage)?;
     db.busy_timeout(Duration::from_secs(5))
@@ -120,34 +158,31 @@ impl Login {
     ) -> Result<Self> {
         let selected = secure(trusted_home)?;
         let http = transport.https_client()?;
-        let cfg = http
-            .get(
-                selected
-                    .join("/.well-known/matrix/client")
-                    .map_err(|_| Error::Discovery)?,
-            )
-            .send()
-            .await
-            .map_err(|_| Error::Discovery)?;
-        if !cfg.status().is_success() {
-            return Err(Error::Discovery);
-        }
-        let doc: Value = cfg.json().await.map_err(|_| Error::Discovery)?;
-        let homeserver = secure(
-            doc["m.homeserver"]["base_url"]
-                .as_str()
-                .ok_or(Error::Discovery)?,
+        let doc = DiscoveryDocument::fetch(
+            &http,
+            selected
+                .join("/.well-known/matrix/client")
+                .map_err(|_| Error::Discovery)?,
+        )
+        .await?;
+        let homeserver = doc.https_field(
+            "m.homeserver.base_url",
+            &doc.value["m.homeserver"]["base_url"],
         )?;
-        let extension = &doc[format!("{namespace}.did_login")];
+        let key = format!("{namespace}.did_login");
+        let extension = doc
+            .value
+            .get(&key)
+            .ok_or_else(|| doc.invalid(format!("missing {key}")))?;
         if extension["mode"] != "oidc" {
-            return Err(Error::Profile);
+            return Err(doc.invalid(format!("{key}.mode must be oidc")));
         }
         let upstream = extension["client_id"]
             .as_str()
             .filter(|v| !v.is_empty())
-            .ok_or(Error::Profile)?
+            .ok_or_else(|| doc.invalid(format!("missing or empty {key}.client_id")))?
             .to_owned();
-        let base = secure(extension["base_url"].as_str().ok_or(Error::Discovery)?)?;
+        let base = doc.https_field(&format!("{key}.base_url"), &extension["base_url"])?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)

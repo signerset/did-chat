@@ -379,7 +379,8 @@ async fn reject_profile() -> TestResult {
             .err()
             .and_then(|e| e.downcast::<Error>().ok())
             .as_deref(),
-        Some(Error::Profile)
+        Some(Error::DiscoveryDocument { url, reason })
+            if url.path() == "/.well-known/matrix/client" && reason.contains("org.oma3.chat.did_login")
     ));
     Ok(())
 }

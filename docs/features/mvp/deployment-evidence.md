@@ -4,7 +4,20 @@
 
 P3-14 ran the Docker-distributed client against a disposable bundle using normal container DNS and the fixture root mounted as the client image’s CA bundle. Two distinct operator invitations produced two accounts. The client matched the recipient's decrypted message to the sender, room, event ID and body, then read the same event from Synapse and verified its wire type was `m.room.encrypted`. A replacement key removed the recipient's original key. A retained, working MAS refresh token subsequently received `invalid_grant`, with each intervening successful rotation carried forward. The deployment and SDK checks use `org.oma3.chat.did_login`. CI and operator builds read the qualified provider revision from `deploy/did-root-auth.rev`.
 
-Public DNS and publicly issued certificate acceptance remain pending on the operator's staging server. The walkthrough uses the same container with its shipped CA roots and records the client result.
+**Hosted P3-14 passed on Wivity staging on 2026-12-02 (operator report).** The standalone client ran with public DNS and a Let’s Encrypt certificate. The client, MAS and did-login used their built-in public roots. The operator observed both success lines:
+
+```text
+Two accounts signed in and the recipient decrypted the sender's message.
+After key removal, MAS rejected the retained refresh token with invalid_grant.
+```
+
+The deployed revisions were did-chat `7c2c2da` and did-root-auth `24181b2`. The operator built both did-login and the standalone test client on a Google Cloud `e2-medium` with 2 vCPUs, 4 GB of RAM and 4 GB of swap. The local did-login image ID was `sha256:ef6130f1f398f0e39f2a3976b2e9c96b0f6e5ac04722915aa2b8a981ae0d7cd9`. The upstream bundle images used the [release’s pinned digests](https://github.com/signerset/did-chat/blob/7c2c2da7f8df6407c0ff64b7f2fe7b29b71fecab/deploy/images.json). This closes the hosted gate for this installation. Each new installation runs its own public check.
+
+## Walkthrough regression, 2026-12-02
+
+`scripts/check stack --phase P3` passed on a disposable local bundle. Compose resolved `restart: unless-stopped` for all five homeserver services. After repeat initialization, `deploy/check-public` verified TLS with the fixture root, Matrix discovery on the apex and Matrix host, both issuers, the RS256 public key, delegated auth metadata and three blocked admin routes. The standalone client identified the attempted URL and cause for DNS failure, an untrusted certificate, HTTP 404 and the missing discovery key. It then completed encrypted delivery and retained-token logout on the valid deployment. P3-13 verified the renewed certificate actually served by nginx after reload. The hosted result above predates these walkthrough changes.
+
+`scripts/check ci --phase P1`, `scripts/check fmt` and `scripts/check lint` passed. The README shell blocks parsed with `/bin/sh -n`. Isolated shell checks confirmed that a wrong revision or dirty checkout stops the build block before Docker runs, and that the documented hook selects only its own lineage and requests an nginx config test before reload. The local run used fixture certificates and left the host daemon running. A Debian reboot and a live Certbot renewal were outside that run. `scripts/check mirror --phase P3` exited 77 because the registry coordinates and mirrored provider digest were unavailable.
 
 ## Operator provisioning, 2026-12-01
 

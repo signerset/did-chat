@@ -67,7 +67,7 @@ async fn main() -> Result<()> {
     let login = async |name: &str| -> Result<Login> {
         let dir = state.path().join(name);
         let key = signer::private(&dir, false)?;
-        Ok(Login::discover(
+        Login::discover(
             home.as_str(),
             "org.oma3.chat",
             dir,
@@ -75,7 +75,17 @@ async fn main() -> Result<()> {
             transport.clone(),
             TrustSettings::default(),
         )
-        .await?)
+        .await
+        .map_err(|error| {
+            use std::error::Error;
+            let mut message = format!("Discovering {home}: {error}");
+            let mut source = error.source();
+            while let Some(cause) = source {
+                message.push_str(&format!(": {cause}"));
+                source = cause.source();
+            }
+            message.into()
+        })
     };
     let signup = async |name: &str, jwt: &str| -> Result<_> {
         Ok(login(name)

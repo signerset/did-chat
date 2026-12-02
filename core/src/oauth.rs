@@ -36,20 +36,13 @@ pub(crate) struct Mas {
 }
 impl Mas {
     pub(crate) async fn discover(http: &reqwest::Client, home: &Url) -> Result<Self> {
-        let doc: Value = http
-            .get(
-                home.join("/_matrix/client/v1/auth_metadata")
-                    .map_err(|_| Error::Discovery)?,
-            )
-            .send()
-            .await
-            .map_err(|_| Error::Discovery)?
-            .error_for_status()
-            .map_err(|_| Error::Discovery)?
-            .json()
-            .await
-            .map_err(|_| Error::Discovery)?;
-        let field = |key: &str| secure(doc[key].as_str().ok_or(Error::Discovery)?);
+        let doc = DiscoveryDocument::fetch(
+            http,
+            home.join("/_matrix/client/v1/auth_metadata")
+                .map_err(|_| Error::Discovery)?,
+        )
+        .await?;
+        let field = |key: &str| doc.https_field(key, &doc.value[key]);
         let this = Self {
             issuer: field("issuer")?,
             authorize: field("authorization_endpoint")?,
@@ -59,7 +52,9 @@ impl Mas {
             .iter()
             .any(|v| *v != this.issuer.origin())
         {
-            return Err(Error::Discovery);
+            return Err(doc.invalid(
+                "MAS authorization or token endpoint has a different origin from its issuer".into(),
+            ));
         }
         Ok(this)
     }

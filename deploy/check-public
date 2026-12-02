@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Check an initialized homeserver over HTTPS without credentials."""
+import argparse
+from http.client import HTTPSConnection, HTTPException
+import json
+from urllib.parse import urlsplit
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("server_name", help="bare Matrix server DNS name")
+site = parser.parse_args().server_name
+matrix = "https://matrix." + site
+mas = "https://mas." + site
+provider = "https://op." + site
+
+
+def check(url, valid=None, *, expected=200, description, method="GET"):
+    parts = urlsplit(url)
+    conn = HTTPSConnection(parts.netloc, timeout=15)
+    try:
+        conn.request(method, parts.path)
+        response = conn.getresponse()
+        if response.status != expected:
+            raise ValueError(f"expected HTTP {expected}, received {response.status}")
+        if valid and not valid(json.load(response)):
+            raise ValueError(description)
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise SystemExit(f"{url}: {error}") from None
+    finally:
+        conn.close()
+    print(f"OK {url} ({description})")
+
+
+def matrix_client(document):
+    extension = document["org.oma3.chat.did_login"]
+    return (document["m.homeserver"]["base_url"] == matrix and extension["base_url"] == provider
+            and extension["mode"] == "oidc" and extension["client_id"] == "mas")
+
+
+check("https://" + site + "/.well-known/matrix/server",
+      lambda d: d["m.server"] == f"matrix.{site}:443", description="Matrix delegation")
+for origin in ("https://" + site, matrix):
+    check(origin + "/.well-known/matrix/client", matrix_client, description="homeserver and org.oma3.chat.did_login")
+check(provider + "/.well-known/openid-configuration",
+      lambda d: d["issuer"] == provider and d["jwks_uri"] == provider + "/jwks",
+      description="did-login issuer and key URL")
+check(provider + "/jwks", lambda d: any(k.get("alg") == "RS256" and k.get("kty") == "RSA"
+                                       and k.get("kid") for k in d["keys"]),
+      description="published RS256 key")
+for endpoint in (mas + "/.well-known/openid-configuration", matrix + "/_matrix/client/v1/auth_metadata"):
+    check(endpoint, lambda d: d["issuer"].rstrip("/") == mas, description="MAS issuer")
+check(provider + "/admin/v1/operations", method="POST", expected=404, description="admin route blocked")
+for endpoint in (mas + "/api/admin/v1/users", matrix + "/_synapse/admin/v1/server_version"):
+    check(endpoint, expected=404, description="admin route blocked")

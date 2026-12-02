@@ -1,5 +1,6 @@
 services:
   postgres:
+    restart: unless-stopped
     image: ${POSTGRES_IMAGE:?run deploy/render}
     environment:
       POSTGRES_PASSWORD_FILE: /run/init/admin-password
@@ -15,6 +16,7 @@ services:
       timeout: 3s
       retries: 40
   mas:
+    restart: unless-stopped
     image: ${MAS_IMAGE:?run deploy/render}
     command: ["server","-c","/rendered/mas.json"]
     user: "${SERVICE_UID}:${SERVICE_GID}"
@@ -29,6 +31,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
   synapse:
+    restart: unless-stopped
     image: ${SYNAPSE_IMAGE:?run deploy/render}
     environment:
       SYNAPSE_CONFIG_PATH: /config/synapse.json
@@ -46,6 +49,7 @@ services:
       timeout: 4s
       retries: 45
   op:
+    restart: unless-stopped
     pull_policy: ${DID_LOGIN_PULL_POLICY:-missing}
     image: ${DID_LOGIN_IMAGE:?run deploy/render}
     environment:
@@ -71,6 +75,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
   tls:
+    restart: unless-stopped
     image: ${TLS_IMAGE:?run deploy/render}
     command: ["nginx","-c","/config/nginx.conf","-g","daemon off;"]
     volumes:
