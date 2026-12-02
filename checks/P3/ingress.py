@@ -104,8 +104,13 @@ def check(project, site, private, output, source):
     def command(*args, **kwargs):
         return subprocess.run(args, check=True, text=True, capture_output=True, **kwargs).stdout.strip()
 
+    baseline = json.loads((private/"render-policy.json").read_text())
+
+    upgrade_env = {key: value for key, value in env.items() if key not in baseline}
+
     def apply(**settings):
-        command(*render, env={**env, **settings})
+        command(*render, env={**env, **baseline, **settings})
+        command(*render, "--saved-policy", env=upgrade_env)
         # Restart is synchronous and resets the shared zones between cases.
         command(*compose, "restart", "tls")
 

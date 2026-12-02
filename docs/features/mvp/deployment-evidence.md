@@ -13,6 +13,24 @@ After key removal, MAS rejected the retained refresh token with invalid_grant.
 
 The deployed revisions were did-chat `7c2c2da` and did-root-auth `24181b2`. The operator built both did-login and the standalone test client on a Google Cloud `e2-medium` with 2 vCPUs, 4 GB of RAM and 4 GB of swap. The local did-login image ID was `sha256:ef6130f1f398f0e39f2a3976b2e9c96b0f6e5ac04722915aa2b8a981ae0d7cd9`. The upstream bundle images used the [release’s pinned digests](https://github.com/signerset/did-chat/blob/7c2c2da7f8df6407c0ff64b7f2fe7b29b71fecab/deploy/images.json). This closes the hosted gate for this installation. Each new installation runs its own public check.
 
+## Hosted upgrade and reboot, 2026-12-02 (operator report)
+
+Wivity staging advanced from did-chat `7c2c2da` to `e38ff31` with `git pull`, `dc up -d --wait` and an nginx reload. Both releases pin did-root-auth `24181b2`. After `sudo reboot` the homeserver came back automatically. From outside the VM, `deploy/check-public` passed every check. The operator then ran the previously built arm64 Mac `check-homeserver` client from a home network. Its build used did-chat `7c2c2da` and did-root-auth `24181b2`. The rebooted server ran did-chat `e38ff31` and did-root-auth `24181b2`. Both success lines above appeared. This verifies encrypted delivery and retained-token logout across the upgrade with the earlier client. A hosted run using an `e38ff31` client against that server remains unverified.
+
+## Saved member policy, 2026-12-02 (local)
+
+`scripts/check unit --phase P3` verified that all eight settings survive a fresh shell and a new render directory. Explicit edits updated only the selected fields. Conflicting upgrade overrides, invalid values, incomplete policy files and unrecognized legacy settings failed before replacing the installed service configuration.
+
+A separate migration rehearsal used `git archive e38ff31 deploy` to run the previous operator and renderer with default settings, custom trusted proxies and federation peers with mixed limits and retention overrides, and all three ingress limits disabled. The new renderer imported each installation with `--saved-policy` in a clean policy environment, then rendered it a second time. The saved values matched the old settings and all six rendered service, discovery and Compose files were byte-for-byte identical in each case.
+
+`scripts/check ci --phase P3` passed on the disposable Docker stack. The live ingress checks re-rendered with `--saved-policy` and no policy environment variables before checking direct and forwarded client addresses, 429 isolation and disabled limits. A separate concurrent-render check retained four distinct policy edits. `scripts/check mirror --phase P3` exited 77 because the operator mirror coordinates and mirrored provider digest were unavailable.
+
+## Local release upgrade rehearsal, 2026-12-02
+
+A disposable bundle started with the `7c2c2da` Compose files, a flat recipient-source directory and a fixture CA. Using `e38ff31`, the rehearsal packaged source under the full new revision, re-rendered with the existing private settings, then ran `dc config --quiet`, `dc up -d --wait --force-recreate`, and the nginx config test and reload. The TLS container mounted the new directory and read its manifest. The old archives and manifest kept their SHA-256 hashes, the active provider signing key ID and Synapse signing key persisted, and MAS’s registration was present at did-login. All public endpoint checks passed using the fixture root. The hosted reboot and home-network sign-in above were reported separately by the operator.
+
+`scripts/check stack --phase P3` also passed. `scripts/check mirror --phase P3` exited 77 because the operator mirror coordinates and mirrored provider digest were unavailable.
+
 ## Walkthrough regression, 2026-12-02
 
 `scripts/check stack --phase P3` passed on a disposable local bundle. Compose resolved `restart: unless-stopped` for all five homeserver services. After repeat initialization, `deploy/check-public` verified TLS with the fixture root, Matrix discovery on the apex and Matrix host, both issuers, the RS256 public key, delegated auth metadata and three blocked admin routes. The standalone client identified the attempted URL and cause for DNS failure, an untrusted certificate, HTTP 404 and the missing discovery key. It then completed encrypted delivery and retained-token logout on the valid deployment. P3-13 verified the renewed certificate actually served by nginx after reload. The hosted result above predates these walkthrough changes.

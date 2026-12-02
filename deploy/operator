@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 
+from render_policy import DEFAULT_FILE, FILENAME
 from service_settings import registration, services
 
 here = Path(__file__).resolve().parent
@@ -39,6 +40,7 @@ def generate(stage, site):
         (stage/name).mkdir()
     def save(name, value):
         (stage/name).write_text(value if isinstance(value, str) else json.dumps(value, indent=2))
+    save(FILENAME, DEFAULT_FILE.read_text())
     passwords = {name: secrets.token_hex(32) for name in ("mas", "syn", "admin", "provider")}
     for name, password in passwords.items():
         save("pg/"+name+"-password", password)

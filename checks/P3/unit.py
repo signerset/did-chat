@@ -1,0 +1,90 @@
+"""Exercise policy persistence and legacy migration through the operator entry points."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    private, source, output = (work / name for name in ("private", "source", "rendered"))
+    source.mkdir()
+    (source / "manifest.json").write_text("[]")
+    defaults = json.loads(Path("deploy/render-policy.default.json").read_text())
+    env = {k: v for k, v in os.environ.items() if k not in defaults}
+    env.update(SERVER_NAME="chat.example.org", DID_LOGIN_IMAGE="sha256:" + "a" * 64)
+    subprocess.run(["deploy/operator", "prepare", "--server-name", env["SERVER_NAME"], "--test-accounts", "2",
+                    "--private-settings", private], check=True, stderr=subprocess.DEVNULL)
+    policy = private / "render-policy.json"
+    assert json.loads(policy.read_text()) == defaults
+    custom = {
+        "BUNDLE_BACKEND_SUBNET": "10.34.128.0/24",
+        "TRUSTED_PROXY_CIDRS": "192.0.2.0/24,2001:db8::/64",
+        "INGRESS_PROVIDER": "7:21", "INGRESS_MAS": "off", "INGRESS_MATRIX": "31:62",
+        "FEDERATION_MEMBERS": "first.example.org,second.example.org",
+        "RETENTION_WINDOW": "12d", "PURGE_INTERVAL": "6h",
+    }
+    def render(*, destination=output, overrides=None, failure=None, saved_only=False):
+        result = subprocess.run(["deploy/render", "--certbot", "--local-images", "--private-settings", private,
+                                 "--output", destination, "--source-dir", source] + (["--saved-policy"] if saved_only else []),
+                                env={**env, **(overrides or {})}, capture_output=True, text=True)
+        if failure:
+            assert result.returncode and failure in result.stderr, result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+
+    def installed(directory):
+        return [(directory / name).read_bytes() for name in ("proxy/nginx.conf", "synapse/synapse.json",
+                                                              "mas/mas.json", "compose.env")]
+
+    render(overrides=custom)
+    before = installed(output)
+    assert json.loads(policy.read_text()) == custom and (policy.stat().st_mode & 0o077) == 0
+    nginx = before[0].decode()
+    synapse = json.loads(before[1])
+    assert "set_real_ip_from 192.0.2.0/24;" in nginx and "set_real_ip_from 2001:db8::/64;" in nginx
+    assert "zone=provider:10m rate=7r/s" in nginx and "zone=mas:10m" not in nginx
+    assert synapse["federation_domain_whitelist"] == ["first.example.org", "second.example.org"]
+    assert synapse["retention"]["purge_jobs"] == [{"interval": "6h"}]
+    render(saved_only=True)
+    render(saved_only=True, overrides={"INGRESS_MAS": "20:60"}, failure="conflict with --saved-policy")
+    assert installed(output) == before and json.loads(policy.read_text()) == custom
+    render(destination=work / "next-release")
+    assert installed(work / "next-release")[:3] == before[:3]
+
+    # Simulate a legacy installation. A missing or unfamiliar artifact must never
+    # seed the policy with defaults or overwrite the evidence needed to recover.
+    policy.unlink()
+    compose_env = output / "compose.env"
+    compose_env.unlink()
+    render(failure="could not recover")
+    assert not policy.exists() and not compose_env.exists()
+    compose_env.write_bytes(before[3])
+    conf = output / "proxy/nginx.conf"
+    conf.write_bytes(before[0].replace(b"real_ip_recursive on;", b"real_ip_recursive off;"))
+    unfamiliar = installed(output)
+    render(failure="does not reproduce")
+    assert not policy.exists() and installed(output) == unfamiliar
+    conf.write_bytes(before[0])
+    render(overrides={"FEDERATION_MEMBERS": ""}, failure="without overrides")
+    assert not policy.exists() and installed(output) == before
+    render()
+    assert json.loads(policy.read_text()) == custom and installed(output) == before
+
+    # An omitted value survives. An explicitly empty list or purge interval clears it.
+    changes = {"FEDERATION_MEMBERS": "", "TRUSTED_PROXY_CIDRS": "", "PURGE_INTERVAL": "", "INGRESS_MAS": "15:45"}
+    render(overrides=changes)
+    render()
+    assert json.loads(policy.read_text()) == {**custom, **changes}
+    after = installed(output)
+    assert b"set_real_ip_from" not in after[0] and b"zone=mas:10m rate=15r/s;" in after[0]
+    assert json.loads(after[1])["federation_domain_whitelist"] == []
+    assert "purge_jobs" not in json.loads(after[1])["retention"]
+    saved = policy.read_bytes()
+    render(overrides={"INGRESS_PROVIDER": "broken"}, failure="INGRESS_PROVIDER")
+    assert installed(output) == after and policy.read_bytes() == saved
+    policy.write_text("{}")
+    render(failure="expected exactly")
+    assert installed(output) == after and policy.read_text() == "{}"
+
+print("P3-13: persisted settings, explicit changes, verified legacy import and rejected partial policies passed.")

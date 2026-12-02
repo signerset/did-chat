@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Render production topology from separately supplied private component settings."""
 import argparse
+import fcntl
 import ipaddress
 import json
 import os
 from pathlib import Path
 import tempfile
 import re
+
+from render_policy import FILENAME, read_policy, recover_policy, write_policy
 
 here = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
@@ -15,6 +18,7 @@ parser.add_argument("--private-settings", required=True, type=Path)
 parser.add_argument("--source-dir", required=True, type=Path)
 parser.add_argument("--local-images", action="store_true", help="locally validate with digest-pinned upstream and local provider images")
 parser.add_argument("--certbot", action="store_true", help="use the live Certbot lineage mounted by compose.certbot.yaml")
+parser.add_argument("--saved-policy", action="store_true", help="require installed policy and reject conflicting shell overrides")
 args = parser.parse_args()
 os.umask(0o077)
 
@@ -35,12 +39,38 @@ site = domain(setting("SERVER_NAME"))
 namespace = "org.oma3.chat"
 if os.environ.get("DISCOVERY_NAMESPACE", namespace) != namespace:
     parser.error("DISCOVERY_NAMESPACE must be org.oma3.chat")
-members = [domain(v.strip()) for v in os.environ.get("FEDERATION_MEMBERS", "").split(",") if v.strip()]
+private = args.private_settings.resolve()
+output = args.output.resolve()
+policy_path = private / FILENAME
+# Serialize read/modify/write across renders using the same deployment settings.
+render_lock = (private / ".render.lock").open("a")
+fcntl.flock(render_lock, fcntl.LOCK_EX)
+legacy = not policy_path.exists()
+recovery_help = (f"review the installed configuration and restore a complete {policy_path}; "
+                 "see the upgrade walkthrough in deploy/README.md")
+if legacy:
+    try:
+        saved, old_nginx, old_synapse = recover_policy(output)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        parser.error(f"could not recover the installed policy from {output}: {error}; {recovery_help}")
+else:
+    try:
+        saved = read_policy(policy_path)
+    except (OSError, ValueError) as error:
+        parser.error(f"{policy_path}: {error}")
+policy = {key: os.environ.get(key, value) for key, value in saved.items()}
+changed = [key for key in policy if saved[key] != policy[key]]
+if legacy and changed:
+    parser.error("first import the installed policy without overrides for " + ", ".join(changed))
+if args.saved_policy and changed:
+    parser.error("shell overrides conflict with --saved-policy: " + ", ".join(changed))
+
+members = [domain(v.strip()) for v in policy["FEDERATION_MEMBERS"].split(",") if v.strip()]
 # MAS trusts exactly the nginx container, including after a Compose restart.
 try:
-    backend = ipaddress.IPv4Network(os.environ.get("BUNDLE_BACKEND_SUBNET", "172.29.240.0/24"))
+    backend = ipaddress.IPv4Network(policy["BUNDLE_BACKEND_SUBNET"])
     trusted = [ipaddress.ip_network(item.strip()) for item in
-               os.environ.get("TRUSTED_PROXY_CIDRS", "").split(",") if item.strip()]
+               policy["TRUSTED_PROXY_CIDRS"].split(",") if item.strip()]
 except ValueError as error:
     parser.error(str(error))
 private_ranges = [ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
@@ -49,11 +79,9 @@ if backend.num_addresses < 16 or not any(backend.subnet_of(network) for network 
 if any(network.prefixlen == 0 for network in trusted):
     parser.error("TRUSTED_PROXY_CIDRS cannot trust the entire internet")
 proxy_ip, mas_ip, provider_ip = (str(backend[i]) for i in (2, 3, 4))
-retention = os.environ.get("RETENTION_WINDOW","7d")
+retention = policy["RETENTION_WINDOW"]
 if not re.fullmatch(r"[1-9][0-9]*(?:ms|s|m|h|d|w|y)",retention):
     parser.error("invalid RETENTION_WINDOW")
-private = args.private_settings.resolve()
-output = args.output.resolve()
 source = args.source_dir.resolve()
 if not (source / "manifest.json").is_file():
     parser.error("source manifest missing (run deploy/package-source)")
@@ -78,11 +106,8 @@ env.update(BUNDLE_DYNAMIC_RANGE=str(dynamic_range), BUNDLE_BACKEND_SUBNET=str(ba
            BUNDLE_PROXY_IP=proxy_ip, BUNDLE_MAS_IP=mas_ip, BUNDLE_PROVIDER_IP=provider_ip,
            DID_LOGIN_IMAGE=provider, SERVER_NAME=site, PRIVATE_SETTINGS=str(private),
            OUTPUT=str(output), SOURCE_DIR=str(source), SERVICE_UID=str(os.getuid()), SERVICE_GID=str(os.getgid()))
-for path in [output, output / "synapse", output / "mas", output / "trust", output / "proxy"]:
-    path.mkdir(mode=0o700,parents=True,exist_ok=True)
 if (private/"mas/ca.pem").is_file():
     env.update(MAS_TRUST_BUNDLE="/config/ca.pem", DID_LOGIN_LOGOUT_CA_FILE="/run/trust/ca.pem")
-    (output/"trust").chmod(0o755)
 def read(name):
     return json.loads((private/name).read_text())
 synapse = read("synapse/synapse.json")
@@ -115,8 +140,8 @@ if any(r.get("undocumented_oauth2_access") for l in mas["http"]["listeners"] for
     parser.error("the undocumented GraphQL bearer listener is restricted to the I1 fixture")
 synapse["federation_domain_whitelist"] = members
 synapse["retention"] = {"enabled": True,"default_policy":{"max_lifetime":retention}}
-if os.environ.get("PURGE_INTERVAL"):
-    interval = os.environ["PURGE_INTERVAL"]
+if policy["PURGE_INTERVAL"]:
+    interval = policy["PURGE_INTERVAL"]
     if not re.fullmatch(r"[1-9][0-9]*(?:s|m|h|d)",interval):
         parser.error("invalid PURGE_INTERVAL")
     synapse["retention"]["purge_jobs"] = [{"interval":interval}]
@@ -160,9 +185,9 @@ mas_key = backchannel_key("mas", provider_ip, [
     ("POST", "/upstream/backchannel-logout/" + provider_id.upper()),
 ])
 
-def proxy_to(addr, name, default, key="$binary_remote_addr"):
+def proxy_to(addr, name, key="$binary_remote_addr"):
     setting_name = "INGRESS_" + name.upper()
-    value = os.environ.get(setting_name, default)
+    value = policy[setting_name]
     if value == "off":
         return f"proxy_pass http://{addr};"
     match = re.fullmatch(r"([1-9][0-9]{0,4}):([1-9][0-9]{0,4})", value)
@@ -175,13 +200,24 @@ wk = [route("= /.well-known/matrix/"+name,"default_type application/json; add_he
 def server(hosts,routes):
     return "server { "+tls+" server_name "+hosts+"; "+" ".join(routes)+" }"
 hosts = [
-    server(site+" matrix."+site, wk + [route("/_matrix/",proxy_to("synapse:8008", "matrix", "50:100")),route("/source/","alias /source/;"),route("/","return 404;")]),
-    server("mas."+site,[route("^~ /api/admin","return 404;"),route("/",proxy_to("mas:8080", "mas", "20:60", mas_key))]),
-    server("op."+site,[route("/",proxy_to("op:8090", "provider", "10:30", provider_key))]),
+    server(site+" matrix."+site, wk + [route("/_matrix/",proxy_to("synapse:8008", "matrix")),route("/source/","alias /source/;"),route("/","return 404;")]),
+    server("mas."+site,[route("^~ /api/admin","return 404;"),route("/",proxy_to("mas:8080", "mas", mas_key))]),
+    server("op."+site,[route("/",proxy_to("op:8090", "provider", provider_key))]),
 ]
 if any(re.search("[\\n\\r'$]",v) for v in env.values()):
     parser.error("unsupported character in Compose settings")
+nginx = "events {} http { "+"\n".join(http + hosts)+" }"
+if legacy and (nginx != old_nginx or any(synapse[key] != old_synapse[key]
+                                          for key in ("retention", "federation_domain_whitelist"))):
+    parser.error(f"recovered policy does not reproduce the installed configuration; {recovery_help}")
+if legacy or changed:
+    write_policy(policy_path, policy)
+    print(f"Imported installed policy into {policy_path}" if legacy else
+          f"Updated {policy_path}: {', '.join(changed)}")
+for path in [output, output / "synapse", output / "mas", output / "trust", output / "proxy"]:
+    path.mkdir(mode=0o700,parents=True,exist_ok=True)
 if "DID_LOGIN_LOGOUT_CA_FILE" in env:
+    (output/"trust").chmod(0o755)
     with tempfile.NamedTemporaryFile(dir=output/"trust", delete=False) as bundle:
         bundle.write((private/"mas/ca.pem").read_bytes())
     os.chmod(bundle.name, 0o644)
@@ -191,7 +227,7 @@ if "DID_LOGIN_LOGOUT_CA_FILE" in env:
 proxy = output/"proxy"
 (proxy/"server.json").write_text(json.dumps({"m.server":f"matrix.{site}:443"}))
 (proxy/"client.json").write_text(json.dumps({"m.homeserver":{"base_url":f"https://matrix.{site}"},namespace+".did_login":{"base_url":f"https://op.{site}","mode":"oidc","client_id":upstream["client_id"]}}))
-(proxy/"nginx.conf").write_text("events {} http { "+"\n".join(http + hosts)+" }")
+(proxy/"nginx.conf").write_text(nginx)
 # nginx workers serve these two public documents after dropping privileges.
 proxy.chmod(0o755)
 for name in ("server.json", "client.json"):

@@ -55,7 +55,9 @@ With read access to both repositories, install the checkouts once. Select the di
 )
 ```
 
-**At the start of each SSH session**, including after a disconnect, run this block. It restores the working directory, storage path and Compose shortcut. The project name and files are the same for every operation.
+### Session setup
+
+Run this block at the start of each SSH session on the VM, including after a disconnect. It restores the working directory, storage path and Compose shortcut. The project name and files are the same for every operation.
 
 ```sh
 cd /opt/did-chat
@@ -63,7 +65,9 @@ export STATE=/var/lib/did-chat-bundle
 dc() { docker compose -p did-chat --env-file "$STATE/bundle/compose.env" -f /opt/did-chat/deploy/compose.yaml -f /opt/did-chat/deploy/compose.certbot.yaml "$@"; }
 ```
 
-**1. Choose the identity, storage and certificate.** The permanent server name appears in every Matrix user ID. Point that name and its `matrix.`, `mas.` and `op.` names to the VM and allow inbound TCP 443. On a fresh install, enter the actual bare server name at the prompt. The block saves it for later sessions. For an existing installation it can recover the name from the rendered environment.
+### 1. Choose the identity, storage and certificate
+
+The permanent server name appears in every Matrix user ID. Point that name and its `matrix.`, `mas.` and `op.` names to the VM and allow inbound TCP 443. On a fresh install, enter the actual bare server name at the prompt. The block saves it for later sessions. For an existing installation it can recover the name from the rendered environment.
 
 ```sh
 (
@@ -97,7 +101,9 @@ For a new public certificate, the following standalone HTTP-01 example requests 
 
 If you already have that certificate, skip issuance. In either case run `sudo certbot certificates`. Check that all four names are listed and the full chain and key are at `/etc/letsencrypt/live/<server-name>/fullchain.pem` and `privkey.pem`. Check your Certbot installation's renewal timer or scheduler.
 
-**2. Build did-login and package the release source.** On the first install, select the qualified revision with `git -C /opt/did-root-auth checkout --detach "$(cat deploy/did-root-auth.rev)"`. Use a clean provider checkout. The build reports a wrong revision or a dirty tree before invoking Docker.
+### 2. Build did-login and package the release source
+
+On the first install, select the qualified revision with `git -C /opt/did-root-auth checkout --detach "$(cat deploy/did-root-auth.rev)"`. Use a clean provider checkout. The build reports a wrong revision or a dirty tree before invoking Docker.
 
 ```sh
 (
@@ -144,11 +150,17 @@ Mirror the other pinned images too. Supply the saved reference to the deployment
 
 </details>
 
-**3. Prepare credentials once, then render.** Preparation creates the PostgreSQL passwords, Synapse and MAS settings, MAS keys, shared service secrets, provider operator credential, and MAS registration. Synapse creates its signing key in persistent data at startup. Back up the private directory and service volumes together. If preparation already succeeded, resume with the render block.
+### 3. Prepare credentials once, then render
+
+Preparation creates the deployment policy, PostgreSQL passwords, Synapse and MAS settings, MAS keys, shared service secrets, provider operator credential, and MAS registration. Synapse creates its signing key in persistent data at startup. Back up the private directory and service volumes together. If preparation already succeeded, resume with the render block.
 
 ```sh
 deploy/operator prepare --private-settings "$STATE/private" --server-name "$(cat "$STATE/server-name")" --test-accounts 25
 ```
+
+The operator-owned `$STATE/private/render-policy.json` holds the backend subnet, trusted proxy CIDRs, all three ingress limits, federation members, retention window and purge interval. Review it before the first render and back it up with the private settings. Each value is a JSON string. Empty strings mean no trusted proxies, no federation members, or the Synapse default purge schedule, respectively. The [default policy](render-policy.default.json) lists all eight settings. For a new installation with manually prepared private settings, copy that file into the private directory as `render-policy.json` with mode 0600, then edit it.
+
+Edit the file for deliberate policy changes and re-render. The ordinary render command also accepts explicitly set policy environment variables, validates them and saves the changed values. Unsetting a variable in the shell preserves its saved value. The upgrade command below uses `--saved-policy` to reject conflicting shell values.
 
 This staging issuer can admit up to 25 accounts. Its Ed25519 private key stays outside every service mount. For an independently managed issuer, use `--trusted-issuers /secure/issuers.json` in place of `--test-accounts`. Obtain the public key and issuer identifier from the authority that signs admission JWTs, agree its key ID and quota, and supply a JSON array with `issuer`, `kid`, `alg` (`EdDSA` or `ES256`), `public_pem` and positive `limit`. The authority keeps its signing key.
 
@@ -162,7 +174,9 @@ This staging issuer can admit up to 25 accounts. Its Ed25519 private key stays o
 )
 ```
 
-**4. Start, initialize and check the public endpoints.** Initialization publishes and activates an RS256 key and registers MAS through did-login's private listener. It can be rerun with the same settings.
+### 4. Start, initialize and check the public endpoints
+
+Initialization publishes and activates an RS256 key and registers MAS through did-login's private listener. It can be rerun with the same settings.
 
 ```sh
 (
@@ -171,33 +185,71 @@ This staging issuer can admit up to 25 accounts. Its Ed25519 private key stays o
   dc up -d --wait
   deploy/operator initialize --env-file "$STATE/bundle/compose.env" --private-settings "$STATE/private"
   dc ps
-  . "$STATE/bundle/compose.env"
-  deploy/check-public "$SERVER_NAME"
 )
 ```
 
-Expect an `OK` line for each URL and exit status zero. This checks certificate trust and hostnames on all four public names, Matrix discovery, the published RS256 key, MAS metadata and HTTP 404 on the three admin routes. From another network, run `deploy/check-public` with your server name to verify the external path. Clients discover the provider at `org.oma3.chat.did_login` on `https://matrix.<server-name>`. The sign-in and message check follows in step 5.
+Check the public endpoints from a machine that can reach all four public names. To check from the VM, run the following command.
+
+```sh
+( set -eu; . "$STATE/bundle/compose.env"; deploy/check-public "$SERVER_NAME" )
+```
+
+If the VM cannot connect back to its own public address, run `deploy/check-public` from another network with the bare server name as its argument. Expect an `OK` line for each URL and exit status zero. This checks certificate trust and hostnames on all four public names, Matrix discovery, the published RS256 key, MAS metadata and HTTP 404 on the three admin routes. Clients discover the provider at `org.oma3.chat.did_login` on `https://matrix.<server-name>`. The sign-in and message check follows in step 5.
 
 Initialization defaults to Compose project `did-chat`. For a different project, pass `--project-name NAME` and use the same `-p NAME` for Compose and the renewal hook. Public certificates use each image's built-in roots. For a private PKI, provide the shared root in PEM format at `private/mas/ca.pem` before rendering and configure the checking machine's trust store. For operator-managed TLS files, omit `--certbot` and the Certbot Compose override and place the full chain and key at `private/tls/cert.pem` and `private/tls/key.pem`.
 
-**5. Test sign-in, encrypted messaging and logout.** Build the standalone client before issuing the two short-lived invitations. Use the same provider checkout as step 2. The client uses the native bindings' SDK and its public CA store.
+### 5. Test sign-in, encrypted messaging and logout
+
+Choose one location for this test. Use a workstation on another network to exercise the same public path as an app, or use the VM if its network routes traffic back to its public address. Both paths use the same client, public CA roots and two single-use invitations. Each invitation expires four minutes after issuance. Build the client before issuing either invitation. With an independent admission issuer, pipe two fresh JWTs from that issuer to the client instead.
+
+#### From another network
+
+The workstation needs Git, Python 3, Docker with Buildx, and SSH access as the VM’s deployment user. Start in a dedicated, clean did-chat checkout with a clean did-root-auth checkout beside it at `../did-root-auth`. The block selects the VM checkout’s release and its pinned provider on the workstation. Run it after the VM is serving that release. A local Docker builder can build and run the client on an arm64 Mac.
 
 ```sh
-docker buildx build --load --build-context provider=/opt/did-root-auth -f deploy/check-client.Dockerfile -t did-chat-check:local .
+(
+  set -eu
+  printf 'Deployment SSH destination (user@host or SSH alias): '
+  IFS= read -r host
+  release=$(ssh -nT "$host" 'git -C /opt/did-chat rev-parse HEAD')
+  site=$(ssh -nT "$host" '. /var/lib/did-chat-bundle/bundle/compose.env && printf "%s\n" "$SERVER_NAME"')
+  for repo in . ../did-root-auth; do
+    changes=$(git -C "$repo" status --porcelain)
+    [ -z "$changes" ] || { echo "Use a clean checkout at $repo." >&2; exit 1; }
+    git -C "$repo" fetch origin
+  done
+  git checkout --detach "$release"
+  git -C ../did-root-auth checkout --detach "$(cat deploy/did-root-auth.rev)"
+  deploy/check-public "$site"
+  docker buildx build --load --build-context provider=../did-root-auth -f deploy/check-client.Dockerfile -t "did-chat-check:$release" .
+  ssh -nT "$host" '
+    set -eu
+    . /var/lib/did-chat-bundle/bundle/compose.env
+    /opt/did-chat/deploy/operator invite --private-settings "$PRIVATE_SETTINGS"
+    /opt/did-chat/deploy/operator invite --private-settings "$PRIVATE_SETTINGS"
+  ' | docker run --rm -i "did-chat-check:$release" "$site"
+)
 ```
 
-Run this block once for the acceptance test. It reads the server name and private directory from the rendered deployment. After reconnecting, run the session setup block first. Each invitation goes directly to standard input, is single-use and expires after four minutes. With an independent issuer, supply two JWTs from that issuer instead.
+SSH streams both invitations from the VM into the client’s standard input. The admission key stays on the VM. For a native build, pipe the same SSH output to `target/debug/examples/check-homeserver "$site"`. An earlier client build can also test compatibility across an upgrade. Record the did-chat and did-root-auth revisions for the client and server separately. To retry after expiration, use fresh invitations.
+
+#### From the VM
+
+Run [Session setup](#session-setup) in a fresh SSH session. Use the provider checkout from step 2. This block takes the server name and private directory from the running deployment’s rendered settings.
 
 ```sh
 (
   set -eu
   . "$STATE/bundle/compose.env"
+  docker buildx build --load --build-context provider=/opt/did-root-auth -f deploy/check-client.Dockerfile -t did-chat-check:local .
   { deploy/operator invite --private-settings "$PRIVATE_SETTINGS" && deploy/operator invite --private-settings "$PRIVATE_SETTINGS"; } |
     docker run --rm -i did-chat-check:local "$SERVER_NAME"
 )
 ```
 
-A successful test prints both lines and exits zero.
+#### Expected result
+
+From either location, a successful test prints both lines and exits zero.
 
 ```text
 Two accounts signed in and the recipient decrypted the sender's message.
@@ -206,7 +258,9 @@ After key removal, MAS rejected the retained refresh token with invalid_grant.
 
 The client also checks that Synapse stored the encrypted event and that the refresh token worked before key removal. It keeps the latest token after each rotation. This completes the hosted sign-in test. Both accounts persist and count toward the issuer quota. The container discards its temporary device keys on exit.
 
-**6. Install and test the renewal hook.** The Certbot override mounts this lineage's live and archive directories read-only so nginx sees renewed symlinks. Paste the entire block to write the hook file and make it executable. The quoted heredoc keeps the hook's commands inside the file.
+### 6. Install and test the renewal hook
+
+If you reconnected to the VM, run [Session setup](#session-setup) first. The Certbot override mounts this lineage's live and archive directories read-only so nginx sees renewed symlinks. Paste the entire block to write the hook file and make it executable. The quoted heredoc keeps the hook's commands inside the file.
 
 ```sh
 sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
@@ -232,19 +286,86 @@ With the bundle running, test the installed hook and then rehearse renewal for t
   . "$STATE/bundle/compose.env"
   sudo env RENEWED_LINEAGE="/etc/letsencrypt/live/$SERVER_NAME" /etc/letsencrypt/renewal-hooks/deploy/70-did-chat
   sudo certbot renew --cert-name "$SERVER_NAME" --dry-run --run-deploy-hooks
-  deploy/check-public "$SERVER_NAME"
 )
 ```
 
-For manually managed certificates, replace both files in their mounted directory. After replacing those files or recreating backend services during an upgrade, run `dc up -d --wait`, then `dc exec -T tls nginx -t -c /config/nginx.conf` and `dc exec -T tls nginx -c /config/nginx.conf -s reload` so nginx loads the certificate and resolves the current backend addresses. Retain the private settings, databases and volumes across upgrades.
+Repeat the public endpoint check from step 4 on a network that can reach the server. For manually managed certificates, replace both files in their mounted directory. After replacing those files, run `dc exec -T tls nginx -t -c /config/nginx.conf` and `dc exec -T tls nginx -c /config/nginx.conf -s reload`. For a new release, follow [Upgrade a running homeserver](#upgrade-a-running-homeserver).
 
-All five homeserver services use Docker's `unless-stopped` restart policy. Apply it to an existing installation with `dc up -d --wait` from the updated release and the reload above. After the next VM reboot, run the session setup block, then `dc ps` and the public check from step 4. Services deliberately stopped remain stopped until you start them again. [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/)
+All five homeserver services use Docker's `unless-stopped` restart policy. After the next VM reboot, run [Session setup](#session-setup), then `dc ps` and the public endpoint check from step 4. Services deliberately stopped remain stopped until you start them again. [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/)
 
 The same Compose file defines every homeserver service. Only the reverse proxy publishes a port. The deployment publishes matching source at `/source/manifest.json` and the archive paths listed there. Before using the separate app-side `deploy/sygnal.yaml`, render the app-specific settings shown in `sygnal-config.json.example` to `$PUSH_SETTINGS/sygnal.json` and provision the APNs key in that directory. The app-side operator supplies TLS termination for Sygnal's loopback listener.
 
+## Upgrade a running homeserver
+
+Open a fresh SSH session as the original deployment user and run [Session setup](#session-setup). Schedule a short service interruption. Record the running did-chat revision and provider image ID, retain the release’s source archives for its recipients, and take the coordinated backup described above, including the existing private and rendered settings. Keep the same Compose project, server name, databases and volumes. Use the existing admission and signing keys throughout the upgrade.
+
+**Select the release.** For a deployment tracking a release branch, fast-forward its clean checkout:
+
+```sh
+(
+  set -eu
+  changes=$(git status --porcelain)
+  [ -z "$changes" ] || { echo 'The did-chat checkout has local changes.' >&2; exit 1; }
+  . "$STATE/bundle/compose.env"
+  printf 'Current provider image: %s\n' "$DID_LOGIN_IMAGE"
+  git rev-parse HEAD
+  git pull --ff-only
+  git rev-parse HEAD
+)
+```
+
+For a deployment pinned to a tag or commit, fetch and check out the chosen release instead. Read its release notes for migration instructions before changing the running services.
+
+**Prepare the release and render.** This block follows the walkthrough’s Certbot and local-image profile. The upgrade uses the saved member policy, including the existing backend subnet. No policy exports are needed. Restore separate Compose overrides such as `HTTPS_BIND` in the session used for `dc`.
+
+**First upgrade from an older installation.** Run the block against the existing render directory with the original TLS profile. If `render-policy.json` is absent, the renderer reads the subnet from `compose.env`, trusted proxies and rate limits from `proxy/nginx.conf`, and federation and retention settings from `synapse/synapse.json`. It saves the recovered policy only after it can reproduce the installed nginx configuration and Synapse policy. Missing, inconsistent or unrecognized settings stop the render before replacement.
+
+To recover, restore the original rendered files from backup or use the [default file](render-policy.default.json) as a list of fields and populate **every value** from the operator’s verified configuration. For the three ingress settings, pair each named nginx zone’s `rate` with its route’s `burst`, or use `off` for an unthrottled route. Synapse’s `federation_domain_whitelist`, `retention.default_policy.max_lifetime` and optional `retention.purge_jobs` describe the installed federation and retention policy. Install the reviewed file at `$STATE/private/render-policy.json` with mode 0600. A previous deployment’s settings must be established before using a new output directory.
+
+```sh
+(
+  set -eu
+  . "$STATE/bundle/compose.env"
+  release=$(git rev-parse HEAD)
+  pin=$(cat deploy/did-root-auth.rev)
+  provider=/opt/did-root-auth
+  changes=$(git -C "$provider" status --porcelain)
+  [ -z "$changes" ] || { echo 'The did-root-auth checkout has local changes.' >&2; exit 1; }
+  git -C "$provider" fetch origin
+  git -C "$provider" checkout --detach "$pin"
+  if ! docker image inspect "did-login:$pin" >/dev/null 2>&1; then
+    docker buildx build --load -t "did-login:$pin" -f "$provider/deploy/Dockerfile" "$provider"
+  fi
+  DID_LOGIN_IMAGE=$(docker image inspect --format '{{.Id}}' "did-login:$pin")
+  export SERVER_NAME DID_LOGIN_IMAGE
+  source_dir="$STATE/source/$release"
+  deploy/package-source "$source_dir"
+  deploy/render --saved-policy --certbot --local-images --private-settings "$PRIVATE_SETTINGS" --output "$OUTPUT" --source-dir "$source_dir"
+)
+```
+
+A changed pin selects a different provider image. An image already built from that exact pin can be reused. If a legacy installation only has the `did-login:staging` tag, step 2 explains how to reuse its image ID when its provenance is known. The packager creates the release subdirectory even when the previous installation served its manifest and archives directly from `$STATE/source`. Leave those older files in place. The next Compose run mounts the new subdirectory at `/source`.
+
+For a registry deployment, use the release’s mirrored digests and render as in the registry alternative in step 2. For manually managed certificates, keep the original TLS profile. An upgrade reuses the private settings from step 3.
+
+**Apply and verify.** With the same Compose files and project as the running installation, validate the new configuration and recreate the services. Recreation makes MAS and Synapse reread their bind-mounted settings even when their image pins stay the same.
+
+```sh
+(
+  set -eu
+  dc config --quiet
+  dc up -d --wait --force-recreate
+  dc exec -T tls nginx -t -c /config/nginx.conf
+  dc exec -T tls nginx -c /config/nginx.conf -s reload
+  dc ps
+)
+```
+
+Run the [external workstation test](#from-another-network) to check public discovery, encrypted delivery and logout against the upgraded release. If testing on the VM, use the step 4 public check and the [VM client instructions](#from-the-vm). At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
+
 ## Single-server ingress
 
-Every member operates its own bundle. OMA3 provides no shared ingress. For one homeserver, leave `FEDERATION_MEMBERS` empty or unset. This renders an explicit empty Synapse federation allowlist. Apps can sign in, sync and message other users on the same server.
+Every member operates its own bundle. OMA3 provides no shared ingress. For one homeserver, use an empty `FEDERATION_MEMBERS` string in the saved policy. This renders an explicit empty Synapse federation allowlist. Apps can sign in, sync and message other users on the same server.
 
 nginx applies independent limits per client IP to each proxied service. A burst can pass immediately. Further excess requests receive HTTP 429. Discovery files served directly by nginx and the source archives do not consume a service budget. These are starting values for the first server, including clients sharing a NAT address.
 
@@ -258,6 +379,6 @@ MAS and did-login also use the public HTTPS names for their server-to-server cal
 
 Set any of these to a positive integer pair such as `15:45`, or to `off` to disable that service's ingress quota. Address forwarding and service-level safeguards remain active. Re-render and recreate the affected services to apply changes.
 
-- **Direct internet connection.** Leave `TRUSTED_PROXY_CIDRS` unset. nginx uses the socket peer, replaces incoming address headers, and sends a single address to MAS and Synapse. Only nginx publishes a port. Keep the Compose backend private to trusted bundle services. The bundle reserves private addresses for nginx, MAS and did-login. MAS trusts nginx's address for client forwarding. If `172.29.240.0/24` overlaps an existing network, choose an unused private IPv4 subnet with at least 16 addresses through `BUNDLE_BACKEND_SUBNET` before creating the stack. Give concurrent bundles different subnets.
+- **Direct internet connection.** Use an empty `TRUSTED_PROXY_CIDRS` string in the saved policy. nginx uses the socket peer, replaces incoming address headers, and sends a single address to MAS and Synapse. Only nginx publishes a port. Keep the Compose backend private to trusted bundle services. The bundle reserves private addresses for nginx, MAS and did-login. MAS trusts nginx's address for client forwarding. If `172.29.240.0/24` overlaps an existing network, choose an unused private IPv4 subnet with at least 16 addresses through `BUNDLE_BACKEND_SUBNET` before creating the stack. Give concurrent bundles different subnets.
 - **Behind an HTTPS load balancer.** Set `TRUSTED_PROXY_CIDRS` to the comma-separated addresses or CIDRs of trusted proxies. nginx reads X-Forwarded-For only from a trusted socket peer and walks the chain from the right past trusted hops. Configure the balancer to overwrite that header with the verified client address or append the actual connecting address. Include any verified proxy hops it appends after the client. Never trust client networks. Verify the header chain produced by your load balancer and restrict origin access to it before relying on its edge controls. Confirm the service-observed addresses using two clients after installation, especially if the host or container runtime performs source NAT.
 - **Before adding a second homeserver.** Configure the explicit member allowlist. Qualify a separate per-address budget for server-to-server federation and server-key requests under representative peer load. Verify that a busy peer leaves app sign-in and messaging available. Independent federation limits and this two-server load test are requirements for that rollout.
