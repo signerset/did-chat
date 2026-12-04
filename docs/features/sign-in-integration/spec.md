@@ -7,7 +7,7 @@ Date: 2026-11-22. Moved from did-root-auth's specification when did-root-auth wa
 
 did-root-auth's did-login signs devices in to services with a dID (did-root-auth §1), under Sign-In with Key (SIWK, `did-root-auth/specs/sign-in-with-key.md`), the protocol did-root-auth specifies. In SIWK's terms, MAS is the service, did-login the provider, and the shared client core the agent. This specification connects a homeserver running Synapse and MAS to it.
 
-**Proposed (did-root-auth D18, D21).** Stock MAS accepts did-login as its only upstream and issues standard Matrix OAuth tokens (§4.1). The local implementation uses this profile. I1-19 and I1-23 block production. Section 4.3 defines the production path. Section 4.2 records the administrative last resort.
+**Tested single-provider profile (did-root-auth D18, D21).** The [proposed brokered profile](../human-agent-sign-in/spec.md) has its own feasibility gate. In the baseline described below, stock MAS accepts did-login as its only upstream and issues standard Matrix OAuth tokens (§4.1). The local implementation uses this profile. I1-19 and I1-23 block production. Section 4.3 defines the production path. Section 4.2 records the administrative last resort.
 
 The bundle uses the generic did-login release image built from did-root-auth. The provider mounts its own private state, database and operator credentials, admission public keys and the CA needed for back-channel logout.
 

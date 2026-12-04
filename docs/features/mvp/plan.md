@@ -6,6 +6,8 @@ Production MAS selection follows the [I1 qualification gates and fork decision](
 Date: 2026-11-21. Moved from did-root-auth's plan (its P7 crypto-store test and P9 bindings and packaging) when messaging was separated from sign-in (did-root-auth D16), and extended to cover every requirement in [spec.md](spec.md). Updated on 2026-11-22 for did-root-auth D17: its Matrix reference-client tests joined P1, and the sign-in integration has its own plan. Updated 2026-11-24 for the selected complete deployment profile, standard refresh, stable account identity and source-distribution checks (D3, D4).
 Status: See the completion record for local validation and external gates.
 
+D7 selects the optional brokered profile. Its [feasibility and integration plan](../human-agent-sign-in/plan.md) tracks broker logout under O18 and preserves the I1-19 and I1-23 production gates. The evidence below covers the existing direct profile.
+
 ## 1. Scope and stopping point
 
 Implement the shared client core, its Swift and Kotlin packages, and the deployment configuration in [spec.md](spec.md), through locally validated code ready for review and integration. Stop before committing, pushing branches, opening pull requests, publishing packages or images, provisioning cloud resources, configuring DNS, or deploying. GitHub and host operations follow did-root-auth's `docs/features/mvp/orchestration.md` until this repository has its own.

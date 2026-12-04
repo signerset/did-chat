@@ -3,6 +3,8 @@
 Date: 2026-11-22. Moved from did-root-auth's plan (its Matrix stack and feasibility gate, P1, and the Matrix parts of P3 to P8) when the Matrix integration moved here (did-root-auth D17), and extended to cover every requirement in [spec.md](spec.md). Revised the same day for did-root-auth D18: MAS's upstream login first, personal sessions as the fallback. Revised on 2026-11-24 for Sign-In with Key (did-root-auth D20–D24): the core's callback, MAS's session bound after a lost logout, stable subjects, and the `client_id` check. The same-day follow-up makes gates conditional on the complete selected profile and tests retained-credential revocation, canonical signup-DID account continuity, and query/fragment callbacks.
 Status: Development uses stock MAS upstream OIDC. Production targets the MAS fork until a released upstream build qualifies under §4.3 of the sign-in integration spec. I1-19 and I1-23 remain open production gates.
 
+The proposed brokered profile has a [separate feasibility and integration plan](../human-agent-sign-in/plan.md). The evidence below covers the existing did-login profile.
+
 ## 1. Scope and stopping point
 
 Implement the sign-in integration in [spec.md](spec.md) and the local Matrix environment (MVP spec §10.3), through locally validated code ready for review and integration. The stopping point and the execution contract are those of the [MVP plan](../mvp/plan.md) (§1, §2). Test IDs are `I<phase>-<nn>`, to keep them apart from the MVP plan's.

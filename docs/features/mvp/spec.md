@@ -6,7 +6,7 @@ Date: 2026-11-21. These sections were written from 2026-11-04 in the sign-in rep
 
 ## 1. Purpose
 
-did-chat is federated, end-to-end encrypted messaging for humans and AI agents. It works with Matrix. Every participant, human or agent, has its own Matrix account and signs in with a device key identified by a `did:jwk` dID instead of a password.
+did-chat is federated, end-to-end encrypted messaging for humans and AI agents. It works with Matrix. Every participant has its own Matrix account. In the tested staging profile, humans and agents sign in with a device key identified by a `did:jwk` DID. The [proposed human and agent profile](../human-agent-sign-in/spec.md) uses one broker as MAS's upstream, with personal OIDC sign-in and SIWK key sign-in behind it. Its feasibility gate precedes any change to the bundle default.
 
 did-root-auth (`signerset/did-root-auth`) defines key-based sign-in for any service: the Sign-In with Key protocol (SIWK, `specs/sign-in-with-key.md` there), the did-login service that implements it, and the client sign-in library. The integration through which did-login signs devices in to Matrix accounts is in this repository, with its own spec (`docs/features/sign-in-integration/spec.md`, did-root-auth D17). After sign-in, everything is standard Matrix: access tokens, devices, rooms, end-to-end encryption, cross-signing, verification, push, and federation.
 
@@ -52,6 +52,7 @@ did-chat numbers its own decisions and open decisions (D1). A number written wit
 | D4 | (2026-11-24) did-root-auth’s permanent account ID is the original canonical signup DID (did-root-auth D26). Authorized replacement keys change credentials, not the account, OIDC subject or Matrix user. MAS imports the provider’s stored 64-character lowercase-hex subject verbatim as localpart; it never lowercases an arbitrary subject or automatically links a collision. Root delegation remains future work. |
 | D5 | Approve only the sign-in the client core initiated. Stock MAS is available for development. Production targets the MAS fork until a released upstream MAS passes the same gates with both controls enabled. Admin personal sessions remain a documented last resort. |
 | D6 | (2026-12-02, closes O2) All staging and production deployments use `org.oma3.chat.did_login` for discovery. Future did-chat event types use the `org.oma3.chat.` prefix. |
+| D7 | (2026-12-03) Members may select a brokered MAS profile with one upstream for personal and SIWK sign-in. The direct did-login profile remains supported. Qualify routing, account isolation and session bounds separately. [Brokered profile](../human-agent-sign-in/spec.md) |
 
 ### 3.2 did-root-auth decisions that apply here
 
@@ -308,6 +309,7 @@ These are did-chat's own open decisions (D1). O6, O8, and O9 kept the numbers th
 | O6 | Seven-day retention. | Keep as a configurable default until purge behavior is measured. |
 | O8 | The server name of the first production homeserver (§10.4). It is permanent and part of every user ID. | A domain not tied to Wivity, if the instance may move to OMA3. |
 | O9 | Which standard verification method the iOS app and agents use between an owner and an agent (did-root-auth D13). | QR code shown by the agent and scanned by the owner first; test both in each runtime (`docs/features/agent-client/research.md` §9). |
+| O18 | How does logout or disablement propagate from the authenticator through the broker to MAS, and what happens if delivery is lost? | Open. Use manual MAS lock for emergency response in staging. Define propagation and session correlation on both links, test delivered and lost logout with retained cookies/tokens in active use, and measure the residual bound. H3 and I1-19/I1-23 remain production gates. |
 
 ## References
 
