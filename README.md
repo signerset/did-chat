@@ -2,6 +2,8 @@
 
 Rust client and Matrix deployment for DID-chat. The workspace pins matrix-sdk 0.19.1, including its encryption, SQLite, and QR verification features.
 
+The [MVP specification](docs/features/mvp/spec.md) defines the client, homeserver and sign-in requirements. The [implementation plan](docs/features/mvp/plan.md) tracks acceptance tests and release gates. Research notes and test evidence are in [docs/research/](docs/research/).
+
 ## Local validation
 
 Use Rust 1.100.0 with rustfmt and Clippy, Python 3.9 or newer, Git, actionlint 1.7.7, and Gitleaks 8.30.1. Run from this repository.

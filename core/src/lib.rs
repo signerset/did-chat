@@ -1,5 +1,6 @@
 //! Matrix client with SIWK sign-in and a per-account, per-device SDK store.
-use did_login_client::{DeviceClient, Signer, Transport};
+use did_login_client::{DeviceClient, Signer, Transport, service_document};
+pub use did_login_client::{Failure as SignInFailure, FailureKind as SignInFailureKind};
 use matrix_sdk::{
     Client, SessionMeta, SessionTokens,
     authentication::oauth::{ClientId, OAuthSession, UserSession},
@@ -32,7 +33,9 @@ use url::Url;
 
 mod consent;
 mod oauth;
+mod setup;
 mod verification;
+pub use tokio_util::sync::CancellationToken;
 pub use verification::{TrustState, VerificationAction, VerificationStatus};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -50,10 +53,19 @@ pub enum Error {
     Discovery,
     #[error("discovery at {url}: {reason}")]
     DiscoveryDocument { url: Url, reason: String },
+    #[error("discovery at {url}: {source}")]
+    DiscoveryHttp {
+        url: Box<Url>,
+        source: did_login_client::Error,
+    },
     #[error("unsupported Matrix sign-in profile")]
     Profile,
     #[error("invalid session or identifier")]
     Invalid,
+    #[error("initial signup deadline expired")]
+    SignupTimedOut,
+    #[error("initial signup cancelled")]
+    SignupCancelled,
     #[error("local store unavailable")]
     Storage,
     #[error("Matrix SDK operation failed: {0}")]
@@ -67,7 +79,46 @@ pub enum Error {
     #[error("Matrix room unavailable")]
     Room,
 }
+impl Error {
+    /// Machine-readable facts for authentication failures, including automatic session renewal.
+    pub fn sign_in_failure(&self) -> Option<SignInFailure> {
+        use SignInFailureKind::*;
+        let kind = match self {
+            Self::SignIn(source) | Self::DiscoveryHttp { source, .. } => {
+                return Some(source.failure());
+            }
+            Self::Transport(error) => {
+                return Some(did_login_client::Error::from_transport(error).failure());
+            }
+            Self::Token
+            | Self::Discovery
+            | Self::DiscoveryDocument { .. }
+            | Self::Profile
+            | Self::Invalid
+            | Self::UnexpectedPage => Misconfigured,
+            Self::Storage => LocalStorage,
+            Self::ResetUnavailable
+            | Self::SignupTimedOut
+            | Self::SignupCancelled
+            | Self::Matrix(_)
+            | Self::Verification
+            | Self::VerificationRequest(_)
+            | Self::VerifiedUserChangedIdentity
+            | Self::Room => return None,
+        };
+        Some(SignInFailure::local(kind))
+    }
+}
 pub type Result<T> = std::result::Result<T, Error>;
+fn random_bytes<const N: usize>() -> Result<[u8; N]> {
+    use rand::{RngCore, rngs::OsRng};
+    let mut bytes = [0; N];
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(did_login_client::Error::from)?;
+    Ok(bytes)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TrustSettings {
     pub cross_signed_recipients: bool,
@@ -111,18 +162,12 @@ struct DiscoveryDocument {
 impl DiscoveryDocument {
     async fn fetch(http: &reqwest::Client, url: Url) -> Result<Self> {
         let response = http.get(url.clone()).send().await?;
-        if !response.status().is_success() {
-            return Err(Error::DiscoveryDocument {
-                url,
-                reason: format!("HTTP {}", response.status()),
-            });
-        }
-        let value = serde_json::from_slice(&response.bytes().await?).map_err(|error| {
-            Error::DiscoveryDocument {
-                url: url.clone(),
-                reason: format!("invalid JSON: {error}"),
-            }
-        })?;
+        let value = service_document(response)
+            .await
+            .map_err(|source| Error::DiscoveryHttp {
+                url: Box::new(url.clone()),
+                source,
+            })?;
         Ok(Self { url, value })
     }
 
@@ -276,6 +321,27 @@ impl Login {
         let value = self.device.register(name, label, admission).await?;
         self.restore_result(account, value).await
     }
+    /// Initial signup while an operator policy may still be registering this key.
+    /// Cancellation stops the pending setup, including Matrix sign-in after admission.
+    /// An account already admitted by the provider can resume with the same key.
+    pub async fn sign_up_when_admitted(
+        self,
+        name: Option<&str>,
+        label: Option<&str>,
+        cancellation: &CancellationToken,
+    ) -> Result<Chat> {
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Err(Error::SignupCancelled),
+            result = async {
+                let account = self.did().to_owned();
+                self.check_account(&account)?;
+                let signup = setup::register(|| self.device.register(name, label, None)).await?;
+                self.restore_result(account, signup).await
+            } => result,
+        }
+    }
+
     pub async fn enroll(self, account: String, code: &str) -> Result<Chat> {
         self.check_account(&account)?;
         let value = self.device.enroll(&account, code).await?;
@@ -321,7 +387,11 @@ impl Chat {
             device_id: value.device_id.clone(),
             login,
             account,
-            holder: format!("{}-{:016x}", std::process::id(), rand::random::<u64>()),
+            holder: format!(
+                "{}-{:016x}",
+                std::process::id(),
+                u64::from_ne_bytes(random_bytes()?)
+            ),
             runtime: Mutex::new(None),
             messages,
         };
@@ -357,7 +427,13 @@ impl Chat {
             })
             .build()
             .await
-            .map_err(|_| Error::Storage)?;
+            .map_err(|error| match error {
+                matrix_sdk::ClientBuildError::SqliteStore(_) => Error::Storage,
+                matrix_sdk::ClientBuildError::Http(matrix_sdk::HttpError::Reqwest(error)) => {
+                    Error::Transport(error)
+                }
+                _ => Error::Discovery,
+            })?;
         client
             .restore_session(OAuthSession {
                 client_id: ClientId::new(oauth::NATIVE.to_owned()),
@@ -372,11 +448,13 @@ impl Chat {
                     },
                 },
             })
-            .await?;
+            .await
+            .map_err(|_| Error::Storage)?;
         client
             .encryption()
             .enable_cross_process_store_lock(self.holder.clone())
-            .await?;
+            .await
+            .map_err(|_| Error::Storage)?;
         let messages = self.messages.clone();
         client.add_event_handler(
             move |event: SyncRoomMessageEvent,

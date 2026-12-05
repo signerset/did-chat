@@ -8,9 +8,13 @@ The exact upstream pins are in `images.json`. Sygnal v0.15.1 retains the Apache-
 
 Back up the three PostgreSQL databases, provider-private volume (subject generation and token signing keys), Synapse media and signing key, MAS encryption/signing secrets, and private service configuration as one recoverable deployment. Quiesce writes or take coordinated snapshots before copying. Retain the original account reservations, enrollment tombstones, stored subjects and grant records. Restore that set together in isolation and check existing subjects and user IDs before returning the service to traffic. Treat backup retention independently from message expiry.
 
+The [secrets inventory and rotation procedures](secrets.md) cover the homeserver, provider, optional decision service and app-operated push gateway.
+
+The walkthrough uses issuer invitations. Enabling an external signup evaluator on a hosted server requires a release pinned to the qualified provider, its private caller key mount and a decision-service registration. Apply this change in place. Preserve databases, accounts, registrations, subject mappings and sessions, and test returning sign-in before accepting a new signup.
+
 ## Start a staging homeserver on Debian
 
-Use this walkthrough for a single homeserver with test accounts. Stock MAS still fails production requirements I1-19 and I1-23. The commands assume Debian, a local Docker Engine, and a deployment user who can use Docker **without sudo**. [Stock MAS results](../docs/features/sign-in-integration/i1-stock-mas.md)
+Use this walkthrough for a single homeserver with test accounts. Stock MAS still fails production requirements I1-19 and I1-23. The commands assume Debian, a local Docker Engine, and a deployment user who can use Docker **without sudo**. [Stock MAS results](../docs/research/i1-stock-mas.md)
 
 **Before starting**, check the tools, daemon access and available build space as the deployment user. Run the parenthesized blocks as written. An error stops the block and leaves the SSH shell open.
 
@@ -348,6 +352,14 @@ A changed pin selects a different provider image. An image already built from th
 
 For a registry deployment, use the release’s mirrored digests and render as in the registry alternative in step 2. For manually managed certificates, keep the original TLS profile. An upgrade reuses the private settings from step 3.
 
+**Apply the provider connection budget.** New databases initialize the `didlogin` role with a 24-connection limit. On an existing bundle run this once against the running database before recreating services. Repeat the query after restoring a database. The cap covers all provider replicas. With the bundle default of 100 connections, 76 remain outside that role’s maximum, including PostgreSQL’s reserved connections. Review aggregate role budgets before adding replicas or changing the cluster maximum.
+
+```sh
+dc exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  -c "ALTER ROLE didlogin CONNECTION LIMIT 24" \
+  -c "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'didlogin'"
+```
+
 **Apply and verify.** With the same Compose files and project as the running installation, validate the new configuration and recreate the services. Recreation makes MAS and Synapse reread their bind-mounted settings even when their image pins stay the same.
 
 ```sh
@@ -361,18 +373,7 @@ For a registry deployment, use the release’s mirrored digests and render as in
 )
 ```
 
-Run the [external workstation test](#from-another-network) to check public discovery, encrypted delivery and logout against the upgraded release. If testing on the VM, use the step 4 public check and the [VM client instructions](#from-the-vm). At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
-
-## Switch a disposable staging homeserver to a broker
-
-This is an in-place cutover for a **test-only** server whose accounts and messages the operator intends to discard. An ordinary release upgrade above preserves them. The current release supports the direct profile. Wait for a release whose brokered renderer, initialization and standalone client have passed the [local qualification and reset rehearsal](../docs/features/human-agent-sign-in/plan.md). Keep staging on its direct profile until then.
-
-1. On a local stack, rehearse the selected broker, its registrations, policy decision endpoint and the client checks with the exact release pins. Before the maintenance window, build the images and prepare the matching source archives. Retain the server name, render policy, private infrastructure settings, certificate lineage and renewal hook.
-2. Run [Session setup](#session-setup). Confirm the VM, Compose project and server name. Use `dc config --volumes` to list declared volumes. Read the **actual** volume name mounted at the Postgres data path with `docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$(dc ps -q postgres)"`. Use `dc exec -T postgres psql -U postgres -c '\l'` to confirm the only application databases are this bundle's `mas`, `synapse` and `didlogin`. An empty volume name, unexpected database or shared storage needs investigation before proceeding. Inventory staging client-store paths on the VM and every external test workstation, any copied invitations, the test issuer's key and its trust entry. The stock container check uses a temporary store, but a separate test client can have a persistent one.
-3. Present that inventory, the candidate release and the loss of all staging accounts and messages to the operator. **Stop until the operator explicitly approves this reset.** Preserve the existing VM, IP, DNS records, TLS certificates, firewall and backend ingress settings. Keep the homeserver signing identity and private infrastructure material separate from disposable state.
-4. After approval, stop clients and the project with `dc down`. Remove only the confirmed project Postgres data volume (Docker's `volume rm` takes the exact volume name). First startup on an empty volume runs the bundle initializer for all three databases. Resetting did-login is necessary: the old invitation-admitted accounts would otherwise resume without a new policy check. Avoid a blanket volume prune or deleting the private-settings directory. Clear discarded test media separately from Synapse's signing key under its data mount. Remove the retired test admission issuer from the new policy, retire its signing key and discard remaining invitations, including workstation copies. Copied old tokens must fail under the new configuration.
-5. Clear only the identified staging client stores, sessions and saved encryption material on the VM and external workstation. Render the qualified brokered profile for the **same** server name and Compose project, with the new client registrations and evaluator credentials. Use the candidate release's broker initialization procedure to install the active signing/verification keys and recreate service registrations after the database reset. The direct-profile invitation commands in steps 3–5 do not initialize this profile.
-6. Validate the rendered Compose file, start with `dc up -d --wait`, check `dc ps`, test and reload nginx as in the upgrade procedure. Run the release's public discovery check from outside the VM, then its standalone brokered signup and encrypted-message check with authorized test keys. Check that old sessions and invitations fail and that a previously admitted test key without current eligibility cannot sign up. Verify that fresh personal sign-in returns the expected Matrix user. Record server/client revisions, public TLS and certificate-renewal status, and results. If a check fails, keep staging out of use and repair the brokered configuration before admitting clients.
+Use an existing enrollment to verify sign-in returns the same full Matrix user ID with its device store intact. Run the [external workstation test](#from-another-network) to check public discovery, encrypted delivery and logout against the upgraded release. If testing on the VM, use the step 4 public check and the [VM client instructions](#from-the-vm). At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
 
 ## Single-server ingress
 

@@ -1,12 +1,28 @@
 //! Native bindings for the shared Rust client. The host owns each signing key.
 use async_trait::async_trait;
-use did_chat_core::{Chat, Login, TrustSettings, VerificationAction};
-use did_login_client::{Error as SignError, PlatformSignature, Signer, Transport};
+use did_chat_core::{
+    CancellationToken, Chat, Login, SignInFailure, SignInFailureKind, TrustSettings,
+    VerificationAction,
+};
+use did_login_client::{PlatformSignature, Signer, SignerError, Transport};
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{Mutex, broadcast};
 
 uniffi::setup_scaffolding!();
+
+#[derive(Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SignInKind {
+    TemporarilyUnavailable,
+    RefusedForNow,
+    Refused,
+    Misconfigured,
+    LocalStorage,
+    SignerUnavailable,
+    SignerCancelled,
+    SignerFailed,
+    RandomUnavailable,
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ChatError {
@@ -16,17 +32,61 @@ pub enum ChatError {
     ResetUnavailable,
     #[error("invalid native argument")]
     InvalidArgument,
-    #[error("platform signer failed")]
-    Signer,
     #[error("account identity changed")]
     ChangedIdentity,
     #[error("sign-in failed: {reason}")]
-    SignIn { reason: String },
+    SignIn {
+        kind: SignInKind,
+        http_status: Option<u16>,
+        retry_after_seconds: Option<u64>,
+        code: Option<String>,
+        reason: String,
+    },
     #[error("Matrix operation failed: {reason}")]
     Matrix { reason: String },
     #[error("message subscription lost events")]
     MissedMessages,
+    #[error("initial signup deadline expired")]
+    SignupTimedOut,
+    #[error("initial signup cancelled")]
+    SignupCancelled,
 }
+fn retry_delay_seconds(delay: Option<std::time::Duration>) -> Option<u64> {
+    delay.map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)))
+}
+
+impl ChatError {
+    fn from_login(error: did_chat_core::Error) -> Self {
+        if matches!(error, did_chat_core::Error::Invalid) {
+            return Self::sign_in(
+                SignInFailure::local(SignInFailureKind::Misconfigured),
+                error.to_string(),
+            );
+        }
+        Self::from(error)
+    }
+    fn sign_in(failure: SignInFailure, reason: String) -> Self {
+        let kind = match failure.kind {
+            SignInFailureKind::TemporarilyUnavailable => SignInKind::TemporarilyUnavailable,
+            SignInFailureKind::RefusedForNow => SignInKind::RefusedForNow,
+            SignInFailureKind::Refused => SignInKind::Refused,
+            SignInFailureKind::Misconfigured => SignInKind::Misconfigured,
+            SignInFailureKind::LocalStorage => SignInKind::LocalStorage,
+            SignInFailureKind::SignerUnavailable => SignInKind::SignerUnavailable,
+            SignInFailureKind::SignerCancelled => SignInKind::SignerCancelled,
+            SignInFailureKind::SignerFailed => SignInKind::SignerFailed,
+            SignInFailureKind::RandomUnavailable => SignInKind::RandomUnavailable,
+        };
+        Self::SignIn {
+            kind,
+            http_status: failure.http_status,
+            retry_after_seconds: retry_delay_seconds(failure.retry_after),
+            code: failure.code,
+            reason,
+        }
+    }
+}
+
 impl From<did_chat_core::Error> for ChatError {
     fn from(value: did_chat_core::Error) -> Self {
         use did_chat_core::Error;
@@ -34,9 +94,14 @@ impl From<did_chat_core::Error> for ChatError {
             Error::ResetUnavailable => Self::ResetUnavailable,
             Error::UnexpectedPage => Self::UnexpectedPage,
             Error::VerifiedUserChangedIdentity => Self::ChangedIdentity,
-            Error::SignIn(reason) => Self::SignIn {
-                reason: reason.to_string(),
+            Error::SignupTimedOut => Self::SignupTimedOut,
+            Error::SignupCancelled => Self::SignupCancelled,
+            Error::Invalid => Self::Matrix {
+                reason: value.to_string(),
             },
+            error if let Some(failure) = error.sign_in_failure() => {
+                Self::sign_in(failure, error.to_string())
+            }
             other => Self::Matrix {
                 reason: other.to_string(),
             },
@@ -49,28 +114,48 @@ pub enum Signature {
     Raw { bytes: Vec<u8> },
     P256Der { bytes: Vec<u8> },
 }
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum DeviceSignerError {
+    #[error("signer temporarily unavailable")]
+    Unavailable,
+    #[error("user cancelled signing")]
+    Cancelled,
+    #[error("invalid signing key or signer configuration")]
+    Misconfigured,
+    #[error("device signer failed")]
+    Failed,
+}
+impl From<uniffi::UnexpectedUniFFICallbackError> for DeviceSignerError {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed
+    }
+}
+impl From<DeviceSignerError> for SignerError {
+    fn from(value: DeviceSignerError) -> Self {
+        match value {
+            DeviceSignerError::Unavailable => Self::Unavailable,
+            DeviceSignerError::Cancelled => Self::Cancelled,
+            DeviceSignerError::Misconfigured => Self::Misconfigured,
+            DeviceSignerError::Failed => Self::Failed,
+        }
+    }
+}
 #[uniffi::export(foreign)]
 #[async_trait]
 pub trait DeviceSigner: Send + Sync {
-    fn public_jwk(&self) -> Result<String, ChatError>;
-    async fn sign(&self, canonical_message: Vec<u8>) -> Result<Signature, ChatError>;
+    fn public_jwk(&self) -> Result<String, DeviceSignerError>;
+    async fn sign(&self, canonical_message: Vec<u8>) -> Result<Signature, DeviceSignerError>;
 }
 struct Platform(Arc<dyn DeviceSigner>);
 #[async_trait]
 impl Signer for Platform {
-    fn public_jwk(&self) -> Result<Value, SignError> {
-        serde_json::from_str(&self.0.public_jwk().map_err(|_| SignError::Signature)?)
-            .map_err(|_| SignError::Signature)
+    fn public_jwk(&self) -> Result<Value, SignerError> {
+        serde_json::from_str(&self.0.public_jwk()?).map_err(|_| SignerError::Misconfigured)
     }
-    async fn sign(&self, message: &[u8]) -> Result<PlatformSignature, SignError> {
-        match self
-            .0
-            .sign(message.to_vec())
-            .await
-            .map_err(|_| SignError::Signature)?
-        {
+    async fn sign(&self, message: &[u8]) -> Result<PlatformSignature, SignerError> {
+        match self.0.sign(message.to_vec()).await? {
             Signature::Raw { bytes } => Ok(PlatformSignature::Raw(
-                bytes.try_into().map_err(|_| SignError::Signature)?,
+                bytes.try_into().map_err(|_| SignerError::Misconfigured)?,
             )),
             Signature::P256Der { bytes } => Ok(PlatformSignature::P256Der(bytes)),
         }
@@ -89,6 +174,7 @@ pub struct ConnectionSettings {
 pub struct DeviceLogin {
     login: Mutex<Option<Login>>,
     did: String,
+    signup_cancellation: CancellationToken,
 }
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn discover(
@@ -97,9 +183,7 @@ pub async fn discover(
 ) -> Result<Arc<DeviceLogin>, ChatError> {
     let mut transport = Transport::default();
     if let Some(ca) = settings.trusted_ca_pem {
-        transport
-            .add_ca(&ca)
-            .map_err(|_| ChatError::InvalidArgument)?;
+        transport.add_ca(&ca).map_err(did_chat_core::Error::from)?;
     }
     let login = Login::discover(
         &settings.trusted_homeserver,
@@ -112,10 +196,12 @@ pub async fn discover(
             cross_signed_recipients: settings.cross_signed_recipients.unwrap_or(true),
         },
     )
-    .await?;
+    .await
+    .map_err(ChatError::from_login)?;
     Ok(Arc::new(DeviceLogin {
         did: login.did().to_owned(),
         login: Mutex::new(Some(login)),
+        signup_cancellation: CancellationToken::new(),
     }))
 }
 impl DeviceLogin {
@@ -144,15 +230,46 @@ impl DeviceLogin {
             self.take()
                 .await?
                 .sign_up(username.as_deref(), label.as_deref(), admission)
-                .await?,
+                .await
+                .map_err(ChatError::from_login)?,
         ))
     }
+    pub async fn sign_up_when_admitted(
+        &self,
+        username: Option<String>,
+        label: Option<String>,
+    ) -> Result<Arc<Messenger>, ChatError> {
+        Ok(Messenger::new(
+            self.take()
+                .await?
+                .sign_up_when_admitted(
+                    username.as_deref(),
+                    label.as_deref(),
+                    &self.signup_cancellation,
+                )
+                .await
+                .map_err(ChatError::from_login)?,
+        ))
+    }
+    pub fn cancel_signup(&self) {
+        self.signup_cancellation.cancel();
+    }
     pub async fn resume(&self, account: String) -> Result<Arc<Messenger>, ChatError> {
-        Ok(Messenger::new(self.take().await?.resume(account).await?))
+        Ok(Messenger::new(
+            self.take()
+                .await?
+                .resume(account)
+                .await
+                .map_err(ChatError::from_login)?,
+        ))
     }
     pub async fn enroll(&self, account: String, code: String) -> Result<Arc<Messenger>, ChatError> {
         Ok(Messenger::new(
-            self.take().await?.enroll(account, &code).await?,
+            self.take()
+                .await?
+                .enroll(account, &code)
+                .await
+                .map_err(ChatError::from_login)?,
         ))
     }
 }
@@ -314,5 +431,138 @@ impl Messenger {
     }
     pub async fn withdraw_verification(&self, user: String) -> Result<(), ChatError> {
         Ok(self.chat.withdraw_account_verification(&user).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use did_login_client::Error as SignError;
+    use std::time::Duration;
+
+    #[test]
+    fn h1_06_sign_in_errors_keep_kind_and_facts() {
+        for (error, expected, status, seconds, code) in [
+            (
+                SignError::SignupClosed { retry_after: None },
+                SignInKind::RefusedForNow,
+                Some(403),
+                None,
+                Some("signup_closed"),
+            ),
+            (
+                SignError::OperationInProgress {
+                    retry_after: Some(Duration::from_millis(1100)),
+                },
+                SignInKind::RefusedForNow,
+                Some(409),
+                Some(2),
+                Some("operation_in_progress"),
+            ),
+            (
+                SignError::UpstreamUnavailable {
+                    retry_after: Some(Duration::ZERO),
+                },
+                SignInKind::RefusedForNow,
+                Some(503),
+                Some(0),
+                Some("upstream_unavailable"),
+            ),
+            (
+                SignError::Http(SignInFailure {
+                    kind: SignInFailureKind::TemporarilyUnavailable,
+                    http_status: Some(503),
+                    retry_after: Some(Duration::from_secs(9)),
+                    code: None,
+                }),
+                SignInKind::TemporarilyUnavailable,
+                Some(503),
+                Some(9),
+                None,
+            ),
+            (
+                SignError::Http(SignInFailure {
+                    kind: SignInFailureKind::Refused,
+                    http_status: Some(409),
+                    retry_after: None,
+                    code: Some("account_id_reserved".into()),
+                }),
+                SignInKind::Refused,
+                Some(409),
+                None,
+                Some("account_id_reserved"),
+            ),
+            (
+                SignError::Network,
+                SignInKind::TemporarilyUnavailable,
+                None,
+                None,
+                None,
+            ),
+            (
+                SignError::UntrustedDestination,
+                SignInKind::Misconfigured,
+                None,
+                None,
+                None,
+            ),
+            (
+                SignError::Signer(SignerError::Unavailable),
+                SignInKind::SignerUnavailable,
+                None,
+                None,
+                None,
+            ),
+            (
+                SignError::Signer(SignerError::Cancelled),
+                SignInKind::SignerCancelled,
+                None,
+                None,
+                None,
+            ),
+            (
+                SignError::Signer(SignerError::Failed),
+                SignInKind::SignerFailed,
+                None,
+                None,
+                None,
+            ),
+            (
+                SignError::Signer(SignerError::Misconfigured),
+                SignInKind::Misconfigured,
+                None,
+                None,
+                None,
+            ),
+            (
+                SignError::RandomUnavailable,
+                SignInKind::RandomUnavailable,
+                None,
+                None,
+                None,
+            ),
+            (
+                SignError::Database,
+                SignInKind::LocalStorage,
+                None,
+                None,
+                None,
+            ),
+        ] {
+            let ChatError::SignIn {
+                kind,
+                http_status,
+                retry_after_seconds,
+                code: actual,
+                ..
+            } = ChatError::from(did_chat_core::Error::from(error))
+            else {
+                panic!("sign-in error lost")
+            };
+            assert_eq!(
+                (kind, http_status, retry_after_seconds, actual.as_deref()),
+                (expected, status, seconds, code)
+            );
+        }
     }
 }

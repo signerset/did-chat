@@ -2,23 +2,18 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use did_login_client::{Callback, ResponseMode, SignInStep};
-use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const NATIVE: &str = "01J00000000000000000000003";
 fn random() -> Result<String> {
-    let mut bytes = [0; 32];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .map_err(|_| Error::Invalid)?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
+    Ok(URL_SAFE_NO_PAD.encode(random_bytes::<32>()?))
 }
 fn now() -> Result<i64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Storage)?
+        .map_err(|_| did_login_client::Error::InvalidConfiguration)?
         .as_secs() as i64)
 }
 pub(crate) struct Session {
@@ -114,8 +109,12 @@ impl Login {
         {
             return Err(Error::Discovery);
         }
+        if let Some(code) = done.parameters.get("error") {
+            return Err(did_login_client::Error::Http(SignInFailure::oauth(code)).into());
+        }
         let code = done.parameters.get("code").ok_or(Error::Invalid)?;
-        self.http
+        let response = self
+            .http
             .post(self.mas.token.clone())
             .form(&[
                 ("grant_type", "authorization_code"),
@@ -125,11 +124,8 @@ impl Login {
                 ("code", code),
             ])
             .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await
-            .map_err(Into::into)
+            .await?;
+        Ok(service_document(response).await?)
     }
     pub(crate) async fn current(&self, account: &str, rejected: Option<i64>) -> Result<Session> {
         // OS releases this per-store lock on process death, including between rotation and persistence.
@@ -210,12 +206,15 @@ impl Login {
                 ])
                 .send()
                 .await?;
-            let status = res.status();
-            let body: Value = res.json().await?;
-            if status.is_success() {
-                tokens = Some(body)
-            } else if status.as_u16() != 400 || body["error"] != "invalid_grant" {
-                return Err(Error::Token);
+            match service_document(res).await {
+                Ok(body) => tokens = Some(body),
+                Err(did_login_client::Error::Http(failure))
+                    if failure.http_status == Some(400)
+                        && failure.code.as_deref() == Some("invalid_grant") =>
+                {
+                    // Start a fresh authorization on this device.
+                }
+                Err(error) => return Err(error.into()),
             }
         }
         let data = match tokens {
@@ -253,7 +252,7 @@ impl Login {
                     .ok_or(Error::Token)?,
             )
             .ok_or(Error::Token)?;
-        let me: Value = self
+        let response = self
             .http
             .get(
                 self.homeserver
@@ -262,10 +261,8 @@ impl Login {
             )
             .bearer_auth(access)
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        let me = service_document(response).await?;
         let user = me["user_id"].as_str().ok_or(Error::Invalid)?;
         if me["device_id"] != device
             || previous

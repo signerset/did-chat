@@ -1,11 +1,18 @@
-use did_chat_core::{Chat, Error, Login, TrustSettings, VerificationAction, VerificationStatus};
-use did_login_client::Transport;
+use did_chat_core::{
+    CancellationToken, Chat, Error, Login, TrustSettings, VerificationAction, VerificationStatus,
+};
+use did_login_client::{PlatformSignature, Signer, Transport};
 #[path = "support/signer.rs"]
 mod signer;
 use signer::private;
 
 use serde_json::Value;
-use std::{env, fs, path::PathBuf, time::Duration};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 async fn login(name: &str, ec: bool) -> TestResult<Login> {
@@ -13,6 +20,14 @@ async fn login(name: &str, ec: bool) -> TestResult<Login> {
 }
 async fn login_with_settings(name: &str, ec: bool, settings: TrustSettings) -> TestResult<Login> {
     let dir = PathBuf::from(env::var("CHAT_TEST_STORE")?).join(name);
+    let signer = private(&dir, ec)?;
+    discover(dir, signer, settings).await
+}
+async fn discover(
+    dir: PathBuf,
+    signer: Arc<dyn Signer>,
+    settings: TrustSettings,
+) -> TestResult<Login> {
     let site = env::var("CHAT_TEST_SITE")?;
     let addr = format!("127.0.0.1:{}", env::var("CHAT_TEST_PORT")?).parse()?;
     let mut transport = Transport::default();
@@ -20,7 +35,6 @@ async fn login_with_settings(name: &str, ec: bool, settings: TrustSettings) -> T
     for prefix in ["matrix", "op", "mas"] {
         transport.resolve(format!("{prefix}.{site}"), addr);
     }
-    let signer = private(&dir, ec)?;
     Ok(Login::discover(
         &format!("https://matrix.{site}"),
         &env::var("CHAT_TEST_NAMESPACE").unwrap_or_else(|_| "org.oma3.chat".into()),
@@ -30,6 +44,128 @@ async fn login_with_settings(name: &str, ec: bool, settings: TrustSettings) -> T
         settings,
     )
     .await?)
+}
+
+// Hold the platform's authorization signature after real provider admission.
+// Capture only signup nonces so the test can check that every retry was freshly signed.
+struct SetupSigner {
+    key: Arc<dyn Signer>,
+    nonces: std::sync::Mutex<Vec<String>>,
+    authorizing: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl Signer for SetupSigner {
+    fn public_jwk(&self) -> Result<Value, did_login_client::SignerError> {
+        self.key.public_jwk()
+    }
+
+    async fn sign(
+        &self,
+        message: &[u8],
+    ) -> Result<PlatformSignature, did_login_client::SignerError> {
+        let input = std::str::from_utf8(message).unwrap();
+        if input
+            .lines()
+            .any(|line| line == r#""@path": /did-root-auth/v1/authorize"#)
+        {
+            self.authorizing.notify_one();
+            return std::future::pending().await;
+        }
+        if input
+            .lines()
+            .any(|line| line == r#""@path": /did-root-auth/v1/register"#)
+        {
+            let nonce = input
+                .split_once(";nonce=\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            self.nonces.lock().unwrap().push(nonce.to_owned());
+        }
+        self.key.sign(message).await
+    }
+}
+
+async fn wait_for_signal(path: &Path) -> TestResult {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !path.try_exists()? {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, std::io::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "H1 real signed signup, decision fixture and Matrix sign-in"]
+async fn agent_setup_retries_cancels_and_resumes() -> TestResult {
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    let signals = root.parent().unwrap().join("signals");
+    let dir = root.join("setup-agent");
+    let signer = Arc::new(SetupSigner {
+        key: private(&dir, false)?,
+        nonces: Default::default(),
+        authorizing: Default::default(),
+    });
+    let applicant = discover(dir, signer.clone(), TrustSettings::default()).await?;
+    let account = applicant.did().to_owned();
+    let cancel = CancellationToken::new();
+    fs::write(signals.join("deny"), [])?;
+    let task = tokio::spawn({
+        let cancel = cancel.clone();
+        async move { applicant.sign_up_when_admitted(None, None, &cancel).await }
+    });
+    wait_for_signal(&signals.join("denied")).await?;
+    fs::write(signals.join("offline"), [])?;
+    fs::remove_file(signals.join("deny"))?;
+    wait_for_signal(&signals.join("unavailable")).await?;
+    fs::remove_file(signals.join("offline"))?;
+    tokio::time::timeout(Duration::from_secs(20), signer.authorizing.notified()).await?;
+    {
+        let nonces = signer.nonces.lock().unwrap();
+        assert!(nonces.len() >= 3);
+        assert_eq!(
+            nonces
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            nonces.len()
+        );
+    }
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .map_err(|_| "signup cancellation did not interrupt the pending Matrix signer")??;
+    assert!(matches!(result, Err(Error::SignupCancelled)));
+
+    // Admission already succeeded. Resume with the original key while new signup is unavailable.
+    fs::remove_file(signals.join("unavailable"))?;
+    fs::write(signals.join("offline"), [])?;
+    let returning = login("setup-agent", false).await?;
+    assert_eq!(returning.did(), account);
+    let chat = returning.resume(account.clone()).await?;
+    chat.sync_once(1).await?;
+    assert_eq!(chat.account_id(), account);
+    assert!(
+        !signals.join("unavailable").exists(),
+        "resume consulted the evaluator"
+    );
+    let next = login("setup-replacement", true).await?;
+    let code = chat.authorize_key(next.did(), None).await?;
+    let replacement = next.enroll(account.clone(), &code).await?;
+    replacement.remove_key(&account).await?;
+    assert!(matches!(
+        login("setup-agent", false).await?.sign_up_when_admitted(None, None, &CancellationToken::new()).await,
+        Err(Error::SignIn(did_login_client::Error::Http(failure))) if failure.kind == did_login_client::FailureKind::Refused && failure.http_status == Some(409) && failure.code.as_deref() == Some("account_id_reserved")
+    ));
+    assert_eq!(replacement.user_id(), chat.user_id());
+    replacement.sync_once(1).await?;
+    fs::remove_file(signals.join("offline"))?;
+    Ok(())
 }
 async fn cycle(clients: &[&Chat]) -> TestResult {
     for chat in clients {
@@ -242,7 +378,7 @@ async fn sdk_lifecycle() -> TestResult {
         .await;
     assert!(matches!(
         refused,
-        Err(Error::SignIn(did_login_client::Error::Provider(_)))
+        Err(Error::SignIn(did_login_client::Error::Http(failure))) if failure.code.as_deref() == Some("enrollment_code_invalid")
     ));
     let extra_login = login_with_settings(
         "second-key",
@@ -418,6 +554,144 @@ async fn issuer_login_and_refresh() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "H1 shared database and delayed signup evaluator"]
+async fn returning_users_during_admission() -> TestResult {
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    let signals = root.parent().unwrap().join("signals");
+    let sender = login("sender", false)
+        .await?
+        .sign_up_when_admitted(None, None, &CancellationToken::new())
+        .await?;
+    let peer = login("peer", true).await?.sign_up(None, None, None).await?;
+    sender.bootstrap_cross_signing().await?;
+    peer.bootstrap_cross_signing().await?;
+    ready_for_sync(&[&sender, &peer]).await?;
+    let room = sender.create_dm(peer.user_id()).await?;
+    peer.join(&room).await?;
+    ready_for_sync(&[&sender, &peer]).await?;
+    let returning = login("returning", false)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    let returning_account = returning.account_id().to_owned();
+    let returning_user = returning.user_id().to_owned();
+    let returning_device = returning.device_id().to_owned();
+    drop(returning);
+    // Remove only this fixture's OAuth session. Its device key and crypto store
+    // survive, so resume must perform a fresh key sign-in for the same device.
+    let db = rusqlite::Connection::open(root.join("sender/core.sqlite"))?;
+    let refresh = || {
+        db.query_row("SELECT refresh FROM oauth_session", [], |r| {
+            r.get::<_, String>(0)
+        })
+    };
+    let returning_traffic = async |message: &str| -> TestResult {
+        rusqlite::Connection::open(root.join("returning/core.sqlite"))?
+            .execute("DELETE FROM oauth_session", [])?;
+        let fresh = login("returning", false).await?;
+        let before = refresh()?;
+        db.execute("UPDATE oauth_session SET expires=0", [])?;
+        let mut events = peer.subscribe();
+        let (new_session, sent) = tokio::try_join!(
+            fresh.resume(returning_account.clone()),
+            sender.send_text(&room, message)
+        )?;
+        assert_eq!(new_session.user_id(), returning_user);
+        assert_eq!(new_session.device_id(), returning_device);
+        assert!(
+            refresh()? != before,
+            "MAS must rotate the sender refresh token"
+        );
+        assert!(received(&peer, &mut events, &sent).await?);
+        Ok(())
+    };
+    let mut pending = Vec::new();
+    for index in 0..4 {
+        pending.push(login(&format!("waiting-{index}"), false).await?);
+    }
+    let duplicate = login("waiting-0", false).await?;
+    let overflow = login("overflow", false).await?;
+    fs::write(signals.join("hold"), [])?;
+    let pending: Vec<_> = pending
+        .into_iter()
+        .map(|applicant| {
+            let did = applicant.did().to_owned();
+            (did, tokio::spawn(applicant.sign_up(None, None, None)))
+        })
+        .collect();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if fs::read_dir(&signals)?
+                .flatten()
+                .filter(|f| f.file_name().to_string_lossy().starts_with("pending-"))
+                .count()
+                == 4
+            {
+                return Ok::<_, std::io::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert!(matches!(
+        duplicate.sign_up(None, None, None).await,
+        Err(Error::SignIn(
+            did_login_client::Error::OperationInProgress { .. }
+        ))
+    ));
+    assert!(matches!(
+        overflow.sign_up(None, None, None).await,
+        Err(Error::SignIn(
+            did_login_client::Error::UpstreamUnavailable { .. }
+        ))
+    ));
+    returning_traffic("while signup is waiting").await?;
+    fs::write(signals.join("sample-slots"), [])?;
+    wait_for_signal(&signals.join("expired")).await?;
+    let expired = fs::read_to_string(signals.join("expired"))?;
+    assert!(pending.iter().any(|(did, _)| *did == expired));
+    returning_traffic("while a signup ticket is expired").await?;
+    // A timeout must not turn into a false pass if the Matrix calls were slow.
+    assert!(pending.iter().all(|(_, request)| !request.is_finished()));
+    fs::remove_file(signals.join("hold"))?;
+    for (did, request) in pending {
+        let outcome = request.await?;
+        if did == expired {
+            assert!(matches!(
+                outcome,
+                Err(Error::SignIn(
+                    did_login_client::Error::UpstreamUnavailable { .. }
+                ))
+            ));
+        } else {
+            assert!(matches!(
+                outcome,
+                Err(Error::SignIn(did_login_client::Error::SignupClosed { .. }))
+            ));
+        }
+    }
+    fs::write(signals.join("offline"), [])?;
+    assert!(matches!(
+        login("overflow", false)
+            .await?
+            .sign_up(None, None, None)
+            .await,
+        Err(Error::SignIn(
+            did_login_client::Error::UpstreamUnavailable { .. }
+        ))
+    ));
+    wait_for_signal(&signals.join("unavailable")).await?;
+    fs::remove_file(signals.join("unavailable"))?;
+    returning_traffic("while the evaluator is unavailable").await?;
+    assert!(
+        !signals.join("unavailable").exists(),
+        "existing accounts requested a signup decision"
+    );
+    fs::remove_file(signals.join("offline"))?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real issuer, MAS and two enrolled devices"]
 async fn provider_matrix_lifecycle() -> TestResult {
     let a = login("original", true)
@@ -450,7 +724,11 @@ async fn provider_matrix_lifecycle() -> TestResult {
         db.execute("UPDATE oauth_session SET expires=0", [])?;
         drop(db);
         match a.sync_once(1).await {
-            Err(Error::SignIn(did_login_client::Error::Provider(_))) => break,
+            Err(Error::SignIn(did_login_client::Error::Http(failure)))
+                if failure.code.as_deref() == Some("key_not_enrolled") =>
+            {
+                break;
+            }
             Err(e) => return Err(e.into()),
             Ok(_) => (),
         }
@@ -511,7 +789,7 @@ async fn approval_and_lock() -> TestResult {
     fs::write(root.join("pending-account"), &account)?;
     match env::var("CHAT_TEST_STATE")?.as_str() {
         "pending" => assert!(matches!(pending.sign_up(None,None,None).await,
-            Err(Error::SignIn(did_login_client::Error::Provider(ref code))) if code == "account_pending")),
+            Err(Error::SignIn(did_login_client::Error::Http(ref failure))) if failure.code.as_deref() == Some("account_pending"))),
         "active" => {
             pending.resume(account).await?.sync_once(1).await?;
         }
@@ -524,8 +802,8 @@ async fn approval_and_lock() -> TestResult {
                 loop {
                     db.execute("UPDATE oauth_session SET expires=0", [])?;
                     match login(name, ec).await?.resume(bound.clone()).await {
-                        Err(Error::SignIn(did_login_client::Error::Provider(code)))
-                            if code == "account_locked" =>
+                        Err(Error::SignIn(did_login_client::Error::Http(failure)))
+                            if failure.code.as_deref() == Some("account_locked") =>
                         {
                             break;
                         }

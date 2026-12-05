@@ -1,0 +1,20 @@
+services:
+  op:
+    environment:
+      DID_LOGIN_SIGNUP_MODES: evaluation
+      DID_LOGIN_EVALUATION_URL: https://${SITE}:8443/evaluation
+      DID_LOGIN_EVALUATION_CA_FILE: /run/chat-ca.pem
+      DID_LOGIN_EVALUATION_KEY_FILE: /run/evaluation.pem
+    volumes:
+      - ${STATE}/evaluation.pem:/run/evaluation.pem:ro
+  evaluator:
+    image: ghcr.io/element-hq/synapse:v1.165.0@sha256:673b4223c81a7634fd07d832b939a58f97081cfdaae7cdd2d1664cdcf7611b62
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    entrypoint: [python, /fixture.py]
+    volumes:
+      - ../../checks/H1/evaluator.py:/fixture.py:ro
+      - ${STATE}/signals:/signals
+      - ${STATE}/tls:/cert:ro
+    networks:
+      default:
+        aliases: ["${SITE}"]

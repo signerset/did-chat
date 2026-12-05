@@ -14,7 +14,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("task", choices=TASKS+("mirror",))
 parser.add_argument("--phase", default=None)
 args = parser.parse_args()
-if args.phase and not re.fullmatch(r"[PI][0-9]+[A-Z]?", args.phase):
+if args.phase and not re.fullmatch(r"[PIH][0-9]+[A-Z]?", args.phase):
     parser.error("invalid phase")
 
 global_commands = {
@@ -26,6 +26,8 @@ global_commands = {
 def selected(task):
     if task in global_commands:
         return [global_commands[task]] if args.phase in (None, "P0") else []
+    if task == "acceptance" and args.phase == "H1":
+        return [[sys.executable, str(ROOT / "checks/P2/acceptance.py")]]
     pattern = f"{args.phase or '*'}/{task}.py"
     return [[sys.executable, str(path)] for path in sorted((ROOT / "checks").glob(pattern))]
 

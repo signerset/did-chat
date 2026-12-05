@@ -74,7 +74,7 @@ else:
     assets.mkdir(parents=True,exist_ok=True)
     shutil.copyfile(lib,assets/lib.name)
     if shutil.which("gradle"):
-        run(["gradle","--no-daemon","-p","kotlin",":jar",":consumer:compileKotlin"])
+        run(["gradle","--no-daemon","-p","kotlin",":jar",":consumer:installDist"])
     else:
         cache=native/"gradle-cache"
         cache.mkdir(exist_ok=True)
@@ -82,7 +82,7 @@ else:
              "-v",str(generated)+":/generated:ro","-v",str(native/"kotlin-resources")+":/.local/native/kotlin-resources:ro",
              "-v",str(cache)+":/home/gradle/.gradle","-w","/project",
              "gradle:8.14.3-jdk21@sha256:21bd311ed01360c189b8870c6b6e988199ff10f72d445d02fb39d3cff9da91d7",
-             "gradle","--no-daemon","-PgeneratedDir=/generated",":jar",":consumer:compileKotlin"])
+             "gradle","--no-daemon","-PgeneratedDir=/generated",":jar",":consumer:installDist"])
     files=list((root/"kotlin/build/libs").glob("*.jar"))
     if not files:raise SystemExit("Kotlin JAR missing")
 manifest={str(file.relative_to(root)):digest(file) for file in files}

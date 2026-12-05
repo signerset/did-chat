@@ -4,18 +4,18 @@
 
 P3-14 ran the Docker-distributed client against a disposable bundle using normal container DNS and the fixture root mounted as the client image’s CA bundle. Two distinct operator invitations produced two accounts. The client matched the recipient's decrypted message to the sender, room, event ID and body, then read the same event from Synapse and verified its wire type was `m.room.encrypted`. A replacement key removed the recipient's original key. A retained, working MAS refresh token subsequently received `invalid_grant`, with each intervening successful rotation carried forward. The deployment and SDK checks use `org.oma3.chat.did_login`. CI and operator builds read the qualified provider revision from `deploy/did-root-auth.rev`.
 
-**Hosted P3-14 passed on Wivity staging on 2026-12-02 (operator report).** The standalone client ran with public DNS and a Let’s Encrypt certificate. The client, MAS and did-login used their built-in public roots. The operator observed both success lines:
+**Hosted P3-14 passed on a member staging server on 2026-12-02 (operator report).** The standalone client ran with public DNS and a Let’s Encrypt certificate. The client, MAS and did-login used their built-in public roots. The operator observed both success lines:
 
 ```text
 Two accounts signed in and the recipient decrypted the sender's message.
 After key removal, MAS rejected the retained refresh token with invalid_grant.
 ```
 
-The deployed revisions were did-chat `7c2c2da` and did-root-auth `24181b2`. The operator built both did-login and the standalone test client on a Google Cloud `e2-medium` with 2 vCPUs, 4 GB of RAM and 4 GB of swap. The local did-login image ID was `sha256:ef6130f1f398f0e39f2a3976b2e9c96b0f6e5ac04722915aa2b8a981ae0d7cd9`. The upstream bundle images used the [release’s pinned digests](https://github.com/signerset/did-chat/blob/7c2c2da7f8df6407c0ff64b7f2fe7b29b71fecab/deploy/images.json). This closes the hosted gate for this installation. Each new installation runs its own public check.
+The deployed revisions were did-chat `7c2c2da` and did-root-auth `24181b2`. The upstream bundle images used the [release’s pinned digests](https://github.com/signerset/did-chat/blob/7c2c2da7f8df6407c0ff64b7f2fe7b29b71fecab/deploy/images.json). This closes the hosted gate for this installation. Each new installation runs its own public check.
 
 ## Hosted upgrade and reboot, 2026-12-02 (operator report)
 
-Wivity staging advanced from did-chat `7c2c2da` to `e38ff31` with `git pull`, `dc up -d --wait` and an nginx reload. Both releases pin did-root-auth `24181b2`. After `sudo reboot` the homeserver came back automatically. From outside the VM, `deploy/check-public` passed every check. The operator then ran the previously built arm64 Mac `check-homeserver` client from a home network. Its build used did-chat `7c2c2da` and did-root-auth `24181b2`. The rebooted server ran did-chat `e38ff31` and did-root-auth `24181b2`. Both success lines above appeared. This verifies encrypted delivery and retained-token logout across the upgrade with the earlier client. A hosted run using an `e38ff31` client against that server remains unverified.
+The staging server advanced from did-chat `7c2c2da` to `e38ff31` with `git pull`, `dc up -d --wait` and an nginx reload. Both releases pin did-root-auth `24181b2`. After `sudo reboot` the homeserver came back automatically. From outside the VM, `deploy/check-public` passed every check. The operator then ran the previously built arm64 Mac `check-homeserver` client from a home network. Its build used did-chat `7c2c2da` and did-root-auth `24181b2`. The rebooted server ran did-chat `e38ff31` and did-root-auth `24181b2`. Both success lines above appeared. This verifies encrypted delivery and retained-token logout across the upgrade with the earlier client. A hosted run using an `e38ff31` client against that server remains unverified.
 
 ## Saved member policy, 2026-12-02 (local)
 

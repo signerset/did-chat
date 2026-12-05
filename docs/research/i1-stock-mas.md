@@ -1,6 +1,6 @@
 # Stock MAS feasibility
 
-**Stock MAS is blocked at I1.** Stock MAS satisfied the headless consent and delivered device logout checks. I1-19 failed because the owner could grant a second cross-signing replacement without a new upstream authentication. I1-23 failed because active refresh and the MAS browser session continued authorizing Matrix access after upstream removal with logout delivery unavailable. The production MAS decision and last-resort administrative design are documented in the [sign-in plan](plan.md#3-i1--local-matrix-environment-and-feasibility-gates).
+**Stock MAS failed two production gates at I1.** Stock MAS satisfied the headless consent and delivered device logout checks. I1-19 failed because the owner could grant a second cross-signing replacement without a new upstream authentication. I1-23 failed because active refresh and the MAS browser session continued authorizing Matrix access after upstream removal with logout delivery unavailable. See the [production MAS decision](../features/mvp/spec.md#133-production-mas-fork-and-upstream-path) and the [I1 qualification plan](../features/mvp/plan.md#i1-local-matrix-environment-and-feasibility-gates).
 
 ## 2026-11-30 rerun
 
@@ -13,7 +13,7 @@ The additional `checks/I1/compatibility.py` suite passed all fourteen cases with
 | I1 checks | Local result |
 |---|---|
 | 01–03 | Repeated startup, pinned images, C locale and disabled passwords/registration passed. |
-| 04–11 | Historical administrative design, retired. |
+| 04–11 | Reserved personal-session prototype cases (O19). |
 | 12–15 | Headless consent, stable subject and device keys, and delivered logout passed. |
 | 16–17 | Both configured signing algorithms passed, with negative token cases, verbatim localpart import, duplicate display names and a collision refusal. |
 | 18 | MAS rotated both tokens. One active session remained after refresh. A fresh sign-in added a session while preserving the device. See the P1 crash-recovery and cross-process tests. |
@@ -49,6 +49,6 @@ For just the feasibility fixture the MAS GraphQL listener permits bearer access 
 | I1-23, failed delivery | A new upstream login for removed B was refused. Its logged-in client continued rotating refresh tokens and successfully calling whoami at 60.2 seconds after removal with a 60-second access-token TTL. Its retained cookie authorized a fresh session on another Matrix device without reaching the upstream provider. |
 | Stock server settings | MAS source revision `05745b278d52a4cde1ac6396272f84be875159c3`, `crates/config/src/sections/experimental.rs`, exposes access TTL and inactive-session expiry. `crates/handlers/src/graphql/mod.rs` validates a live session, owner eligibility and GraphQL scope; `graphql/mutations/user.rs` authorizes the owner reset without consuming a fresh provider proof. The run established no finite server-enforced bound under continuing use. |
 
-The full personal-session fixture was rerun separately. It preserved device keys on renewal and rejected the old token after 120.3 seconds of polling. An actively used five-second token expired after 5.1 seconds with no revocation. Device removal needed the separate Synapse admin delete. The bare MAS lock still allowed regeneration and a cached whoami, so approval mode remains unavailable on this profile. Its runner obtains fresh fixture management credentials when a measurement outlives the short I1 access TTL.
+The personal-session prototype was rerun separately. It preserved device keys on renewal and rejected the old token after 120.3 seconds of polling. An actively used five-second token expired after 5.1 seconds with no revocation. Device removal needed the separate Synapse admin delete. The bare MAS lock still allowed regeneration and a cached whoami, so the prototype could not support approval mode. The runner obtained fresh fixture management credentials when a measurement outlasted the short I1 access TTL.
 
-The November 24 [personal-session evidence](i1-evidence.md) and [integration conformance](i2-evidence.md) describe the retired prototype. The implemented stock profile requires a fresh development store. Migrating an existing account, its encryption keys and its session requires a separate migration and restore design.
+The November 24 [feasibility results](i1-evidence.md) and [conformance results](i2-evidence.md#personal-session-prototype-2026-11-24) record the prototype tests with disposable device stores. [O19](../features/mvp/spec.md#12-open-decisions) leaves open whether to retain this option.

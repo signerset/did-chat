@@ -1,40 +1,40 @@
 # did-chat — MVP implementation plan
 
-Production MAS selection follows the [I1 qualification gates and fork decision](../sign-in-integration/plan.md#3-i1--local-matrix-environment-and-feasibility-gates). Existing client and stack completion records apply to the profile they tested.
-
-
-Date: 2026-11-21. Moved from did-root-auth's plan (its P7 crypto-store test and P9 bindings and packaging) when messaging was separated from sign-in (did-root-auth D16), and extended to cover every requirement in [spec.md](spec.md). Updated on 2026-11-22 for did-root-auth D17: its Matrix reference-client tests joined P1, and the sign-in integration has its own plan. Updated 2026-11-24 for the selected complete deployment profile, standard refresh, stable account identity and source-distribution checks (D3, D4).
-Status: See the completion record for local validation and external gates.
-
-D7 selects the optional brokered profile. Its [feasibility and integration plan](../human-agent-sign-in/plan.md) tracks broker logout under O18 and preserves the I1-19 and I1-23 production gates. The evidence below covers the existing direct profile.
+D7 selects direct MAS → did-login for people and agents. Development uses stock MAS. Production requires [I1 qualification](#i1-local-matrix-environment-and-feasibility-gates) and the [two MAS controls](spec.md#133-production-mas-fork-and-upstream-path). The [completion record](#13-completion-record) distinguishes local evidence from release gates.
 
 ## 1. Scope and stopping point
 
-Implement the shared client core, its Swift and Kotlin packages, and the deployment configuration in [spec.md](spec.md), through locally validated code ready for review and integration. Stop before committing, pushing branches, opening pull requests, publishing packages or images, provisioning cloud resources, configuring DNS, or deploying. GitHub and host operations follow did-root-auth's `docs/features/mvp/orchestration.md` until this repository has its own.
+Implement the shared client core, its Swift and Kotlin packages, the Matrix sign-in integration, the local Matrix environment and the deployment configuration in [spec.md](spec.md), through locally validated code ready for review and integration. Stop before committing, pushing branches, opening pull requests, publishing packages or images, provisioning cloud resources, configuring DNS, or deploying. GitHub and host operations follow did-root-auth's `docs/features/mvp/orchestration.md` until this repository has its own.
 
-The sign-in integration and the local Matrix environment are planned in [../sign-in-integration/plan.md](../sign-in-integration/plan.md). The agent client, the wake gateway, host adapters, message handling, and control messages are not planned yet. Their spec and plan are written from the research notes first (spec §6, §7, §11). Connection screens and onboarding belong to each client's own spec; §7 lists the connection checks those clients' plans must include.
+[I1–I3](#9-matrix-sign-in-integration) qualify the Matrix integration. [H1–H3](#10-signup-and-account-continuity) cover signup isolation, account continuity and production qualification. The proposed agent client, wake gateway, host adapters, message handling and control messages remain [research](../../research/agent-client.md). Connection screens and onboarding belong to the consuming clients. Section 7 lists their conformance checks.
 
 **Entry dependencies.** P1 needs did-root-auth P4, P6A and the generic P7 sign-in library, plus the stock MAS integration in I2. Local SDK tests continue while I1-19 and I1-23 block production.
 
 ## 2. Execution contract
 
-As in did-root-auth's plan §2. Every test has an ID (`P<phase>-<nn>`) and cites what it proves; citations are to this spec unless marked did-root-auth. `CI` means a deterministic command, written and run locally now, that the CI workflow runs once the code is pushed. `Review` means a check the reviewer performs on the pull request and records in the evidence. `Measure` means a recorded measurement, not a pass or fail. Status vocabulary: `not_started`, `in_progress`, `blocked`, `code_complete`.
+As in did-root-auth's plan §2. P identifies client, packaging and deployment tests, I the Matrix integration tests, H the signup and continuity tests, and C the client conformance checks. Section citations in test rows refer to the [MVP specification](spec.md) unless another source is named. AC-1 through AC-10 are its [Matrix acceptance criteria](spec.md#138-acceptance-criteria). `CI` means a deterministic command, written and run locally now, that the CI workflow runs once the code is pushed. `Review` means a check the reviewer performs on the pull request and records in the evidence. `Measure` means a recorded measurement, not a pass or fail. Status vocabulary: `not_started`, `in_progress`, `blocked`, `code_complete`.
 
 ## 3. Phase dependencies
 
 | Phase | Work | Depends on | Parallelism |
 |---|---|---|---|
 | P0 | Workspace, test runners, and CI workflow | None | First; shared files |
-| P1 | Shared client core | P0; did-root-auth P4 and applicable P7; stock sign-in integration I2 and did-root-auth P6A | Serial |
+| I1 | Local Matrix environment and MAS feasibility gates | P0 | After P0 |
+| I2 | Generic did-login release image and stock upstream OIDC | I1 observations, did-root-auth P6A and P7 | Serial |
+| P1 | Shared client core | P0, I2 with stock MAS, did-root-auth P4, P6A and applicable P7 work | Serial |
 | P2 | Swift and Kotlin bindings and packages | P1 | Serial |
-| P3 | Deployment configuration | P0; sign-in integration I1 (local environment and pinned images) and I2 (did-login image) | Alongside P1 and P2 |
+| P3 | Deployment configuration | P0, I1 (local environment and pinned images) and I2 (did-login image) | Alongside P1 and P2 |
+| I3 | Matrix acceptance | I2; did-root-auth P8 | Serial |
+| H1 | Direct sign-in, signup isolation and retry | I2, P1 and provider-side signup decisions | Personal enrollment and second-device cases are deferred |
+| H2 | Deployment continuity and hosted admission | P3, direct sign-in and an authorized operator fixture | Hosted qualification follows local checks |
+| H3 | Production reset and revocation bounds | I1-19/I1-23 and real-provider I2-18/I2-20 | Qualify the production MAS candidate |
 
 ## 4. P0 — Workspace, test runners, and CI workflow
 
 **Dependencies:** none. **Status:** `code_complete`.
 
 - [x] Establish the Rust workspace for `core`, with `ffi` added in P2. Do not create empty implementations for the agent client or the wake gateway.
-- [x] Pin matrix-sdk at the version in spec §2, and record the Rust toolchain. The did-root-auth pins wait until its crates exist: the sign-in integration's I2 and this plan's P1 add them.
+- [x] Pin matrix-sdk at the version in spec §2, and record the Rust toolchain. I2 and P1 check the provider and library pins.
 - [x] Add formatting, lint, unit, and stack-test runners, documented in the README, each able to select one phase's tests.
 - [x] Write `.github/workflows/ci.yml` calling the same runners. Add ignores for credentials, local databases, and build output.
 
@@ -50,12 +50,12 @@ As in did-root-auth's plan §2. Every test has an ID (`P<phase>-<nn>`) and cites
 
 ## 5. P1 — Shared client core
 
-**Dependencies:** P0; did-root-auth P4 and applicable sign-in library work in P7; stock sign-in integration I2 and did-root-auth P6A. **Status:** `code_complete` for the local stock OIDC client. Tests from did-root-auth's reference clients joined this phase with did-root-auth D17.
+**Dependencies:** P0, I2 with stock MAS, and did-root-auth P4, P6A and the applicable P7 sign-in library work. **Status:** `code_complete` for the local stock OIDC client. Tests from did-root-auth's reference clients joined this phase with did-root-auth D17.
 
 **Entry:** the local Matrix environment starts with the sign-in integration, and did-root-auth’s sign-in library signs up and obtains a Matrix session through the selected profile.
 
 - [x] Pin did-root-auth's sign-in library at an exact version or git revision, and add it to P0-03's pin check (spec §10.1).
-- [x] Build `core` on the pinned `matrix-sdk` crate. Sign in only through the sign-in library, passing the platform signer through (spec §4, §4.1), and honor the profile in trusted discovery: follow MAS’s OIDC redirects without a browser and approve only the authorization the core started (sign-in integration spec §4). Reject absent/unknown modes and never switch profiles after an error.
+- [x] Build `core` on the pinned `matrix-sdk` crate. Sign in only through the sign-in library, passing the platform signer through (spec §4, §4.1), and honor the profile in trusted discovery: follow MAS’s OIDC redirects without a browser and approve only the authorization the core started (§13). Reject absent/unknown modes and never switch profiles after an error.
 - [x] Keep the library's state and the SDK's store together per account and device, and enable the crypto-store lock in every process (spec §4.2).
 - [x] Implement coordinated MAS refresh and record how each SDK client reloads the resulting credential generation (spec §4.3).
 - [x] Enable the trust settings by default, create rooms encrypted, and enable no server-side key backup or secret storage (spec §5).
@@ -63,7 +63,7 @@ As in did-root-auth's plan §2. Every test has an ID (`P<phase>-<nn>`) and cites
 
 | # | Test | Runs |
 |---|---|---|
-| P1-01 | The core signs up through the sign-in library, obtains a Matrix session through stock upstream OIDC, hands it to the SDK, and syncs. The core follows the MAS redirects and checks bound consent. The core builds no did-login request itself. §4, sign-in integration §4 | CI |
+| P1-01 | The core signs up through the sign-in library, obtains a Matrix session through stock upstream OIDC, hands it to the SDK, and syncs. The core follows the MAS redirects and checks bound consent. The core builds no did-login request itself. §4, §13 | CI |
 | P1-02 | The core passes a P-256 software signer that returns DER to the library and never asks it for its private key; sign-in succeeds. §4.1 | CI |
 | P1-03 | Every process enables the crypto-store lock, and concurrent processes leave the crypto store consistent. Moved from did-root-auth P7-09. §4.2 | CI |
 | P1-04 | Two processes sharing one store keep one session. For OIDC, only one refreshes; rotated access/refresh credentials are stored atomically and reloaded by the other. Test concurrent refresh, lost responses, process crashes and stale writers against the pinned MAS/SDK behavior; use fresh DID sign-in only when recovery requires it. For external credential reload, quiesce the old client, release its store, restore the same session and device, reattach listeners, and verify resumed sync, pending work, and encryption keys. Record the handover and the behavior of ordinary SDK-managed refresh (§4.3, operator clarification 2026-11-24). §4.3, did-root-auth §9.3 | CI |
@@ -75,11 +75,11 @@ As in did-root-auth's plan §2. Every test has an ID (`P<phase>-<nn>`) and cites
 | P1-10 | When a verified account's master key changes, the core reports the account as unverified until it is verified again. §8.3 | CI |
 | P1-11 | The core reports the device check and account verification separately; nothing in the core treats an accepted connection as verification. §5, §8.3 | CI |
 | P1-12 | The sign-in library is pinned exactly; the pin check fails on a floating version or branch. §10.1 | CI |
-| P1-13 | Two independently signed-up clients built on the core exchange encrypted messages. Moved from did-root-auth P7-10. Sign-in integration AC-6 | CI |
-| P1-14 | A device added through enrollment (did-root-auth §7.4) is cross-signed through verification and then receives room keys. Moved from did-root-auth P7-13. §5, sign-in integration §5 | CI |
-| P1-15 | The core rejects absent/unknown discovery modes and does not downgrade after failed sign-in. In OIDC mode it refuses an authorization response with the wrong issuer or MAS client ID, repeating the independent I2-17 probe through the real core. Sign-in integration §7 | CI |
+| P1-13 | Two independently signed-up clients built on the core exchange encrypted messages. Moved from did-root-auth P7-10. AC-6 (§13.8) | CI |
+| P1-14 | A device added through enrollment (did-root-auth §7.4) is cross-signed through verification and then receives room keys. Moved from did-root-auth P7-13. §5, §13.4 | CI |
+| P1-15 | The core rejects absent/unknown discovery modes and does not downgrade after failed sign-in. In OIDC mode it refuses an authorization response with the wrong issuer or MAS client ID, repeating the independent I2-17 probe through the real core. §13.6 | CI |
 
-**Production client qualification.** Repeat the SDK and native binding checks on the candidate with both controls enabled. Exercise supported reset and reauthentication on the same device under sign-in I1-27–29 and I2-20.
+**Production client qualification.** Repeat the SDK and native binding checks on the candidate with both controls enabled. Exercise supported reset and reauthentication on the same device in I1-27–29 and I2-20.
 
 **Exit:** P1-01 to P1-15 pass on stock MAS. Record outstanding coverage separately. Real Secure Enclave signing and background execution are an iOS integration gate, not claimed by software-signer tests. **Evidence:** status line with the command and results.
 
@@ -98,11 +98,11 @@ As in did-root-auth's plan §2. Every test has an ID (`P<phase>-<nn>`) and cites
 | P2-03 | `Package.swift` at the repository root resolves against a locally built XCFramework, and the minimal Swift consumer builds with it. §10.1 | CI |
 | P2-04 | The artifacts contain no credentials, invented release URLs or checksums, or undeclared runtime dependencies. Moved from did-root-auth P9-03. | CI |
 
-**Exit:** P2-01 to P2-04 pass on the toolchains available. A missing toolchain is recorded as incomplete packaging, not as a failure of the core. **Evidence:** status line, local checksums, and consumer build logs.
+**Exit:** P2-01 to P2-04 pass on the toolchains available. A missing toolchain is recorded as incomplete packaging. H1-06 requires both native consumers to run and the acceptance command exits nonzero if either cannot run. **Evidence:** status line, local checksums, and consumer build logs.
 
 ## 7. Client conformance checks
 
-Connections are client conventions (spec §8), so the core does not implement them. Each client's own plan, starting with the iOS app's and the agent client's, includes these tests.
+Connections are client conventions (spec §8), so the core does not implement them. Consuming clients include these checks in their implementation plans.
 
 | # | Test | Runs |
 |---|---|---|
@@ -115,9 +115,9 @@ Connections are client conventions (spec §8), so the core does not implement th
 
 ## 8. P3 — Deployment configuration
 
-**Dependencies:** P0; sign-in integration I1 and I2. **Status:** `blocked` on the project mirror. The stock bundle passed local deployment validation.
+**Dependencies:** P0, I1 and I2. **Status:** `blocked` on the project mirror. The stock bundle passed local deployment validation.
 
-**Entry:** the local Matrix environment's pinned images and the did-login image (sign-in integration I1, I2) are available.
+**Entry:** the local Matrix environment’s pinned images (I1) and the did-login image (I2) are available.
 
 - [x] Write `deploy/` Compose definitions for the homeserver bundle (Synapse, MAS, did-login, PostgreSQL, reverse proxy) and the app-side services (Sygnal), with production settings as named templates and no real credentials (spec §10.4).
 - [x] Route did-login's signed client endpoints through the reverse proxy over HTTPS. Keep did-login's, MAS's, and Synapse's admin APIs off the public routes, and did-login's upstream connections on the private network (spec §10.4).
@@ -130,7 +130,7 @@ Connections are client conventions (spec §8), so the core does not implement th
 | # | Test | Runs |
 |---|---|---|
 | P3-01 | Pull every production image by version and digest from the configured registry. Verify the selected MAS image against its release manifest and qualification evidence, and Synapse against its unmodified mirror. §10.2 | CI |
-| P3-02 | The bundle starts locally from the production definition using the profile selected by I1. Through HTTPS discovery a client signs up, obtains a Matrix session through that profile and renews it under spec §4.3: standard MAS refresh. §10.4, sign-in integration §4, §7 | CI |
+| P3-02 | The bundle starts locally from the production definition using the profile selected by I1. Through HTTPS discovery a client signs up, obtains a Matrix session through that profile and renews it under spec §4.3: standard MAS refresh. §10.4, §13, §13.6 | CI |
 | P3-03 | Synapse's database uses the `C` locale, and federation is delegated through `/.well-known/matrix/server` on port 443. §10.4 | CI |
 | P3-04 | Starting without a server name fails and names the setting. O8 | CI |
 | P3-05 | Message retention is configured, defaults to seven days, and can be changed by configuration. §9, O6 | CI |
@@ -146,7 +146,165 @@ Connections are client conventions (spec §8), so the core does not implement th
 
 **Exit:** P3-01 to P3-05 and P3-07 to P3-11, P3-13 and the local part of P3-14 pass, and P3-06's measurements are recorded. P3-12 gates the addition of a second member. **Evidence:** status line and the sanitized measurement report.
 
-## 9. Risks
+## 9. Matrix sign-in integration
+
+I1 exercises stock MAS with an isolated OIDC fixture. I2 uses real did-login and its generic sign-in library (did-root-auth P6A and P7). I3 requires did-root-auth P8. Local development can proceed while I1-19 and I1-23 block production.
+
+### I1. Local Matrix environment and feasibility gates
+
+**Dependencies:** P0. **Status:** stock probes executed. Production qualification is `blocked` on I1-19 and I1-23.
+
+**Entry:** local container runtime available; no cloud credentials required.
+
+- [x] Configure and start the isolated stack with pinned Synapse, MAS and PostgreSQL, persistent test volumes, private credentials, readiness checks, the `C` locale and the optional second homeserver.
+- [x] Record the exact image versions and digests.
+- [x] Exercise repeatable initialization, readiness, start, stop and cleanup of the named disposable volumes.
+- [x] Run the isolated OIDC fixture as MAS’s only upstream with password login disabled.
+- [x] Run the headless new/returning-user probes and record consent, cookies, callbacks, algorithms, subject and device continuity, refresh, delivered and missed logout, and reset. P1/I2 complete the real SDK handoff. The [I1 results](../../research/i1-stock-mas.md) identify the two failed gates.
+
+| # | Test | Runs |
+|---|---|---|
+| I1-01 | One command starts Synapse, MAS, and PostgreSQL from a clean checkout, twice in a row, with no manual steps. AC-1 | CI |
+| I1-02 | Every image is pinned by version and digest. §10.2 | CI |
+| I1-03 | Synapse's database uses the `C` locale. Synapse and MAS password login and registration are disabled. §13.7, §10.3 | CI |
+| I1-12 | **Feasibility gate (§13.1):** with the stand-in provider as MAS's only upstream and password login disabled, the client core signs in a new and a returning user headlessly, approving only the pinned MAS consent form for the authorization it started (see below), and the MAS token works for `whoami`, sync, device-key upload, room creation, and sending. AC-2 | CI |
+| I1-13 | A second sign-in with the same `sub`, from a second client, reaches the same MAS user. AC-8 | CI |
+| I1-14 | A client asking for a device ID it used before gets that device back with its keys, and peers see no new device. AC-4 | CI |
+| I1-15 | Sign in devices A and B with one subject, distinct upstream session IDs and separate cookie jars. Deliver logout for A. Test A’s access, retained refresh and cookie reauthorization, verify A’s device is deleted, then refresh B, sync and check its uploaded keys. Repeat with a subject-only logout at account lock and require both devices to lose access. Measure effective rejection including cache delay. AC-5 | CI |
+| I1-16 | MAS accepts ID tokens signed with `RS256` and with `ES256` when configured for each, and refuses a wrong `aud`, an expired token, and an unknown `kid`. §13.7 | CI |
+| I1-17 | MAS imports the provider’s 64-character lowercase-hex `sub` verbatim as localpart with no page, and imports a suggested name only as display name. Duplicate display names do not affect sign-in; an injected localpart conflict fails closed without linking accounts. Never lowercase an arbitrary subject or DID. §13.7, D4 | CI |
+| I1-18 | Standard MAS refresh keeps the device ID and encryption keys. Record access/refresh rotation behavior, crash recovery constraints, and session counts. Separately record fresh DID reauthentication behavior; it is not a substitute for server-enforced revocation. §13.1, O16, AC-4 | CI |
+| I1-19 | Use an owner-only, separate reset sign-in. The ordinary Matrix credential cannot call the reset mutation. Require a fresh provider proof for each approval. Replace an existing master key once, then try another replacement and try reopening the allowance with the retained access token, refreshed reset token, and MAS cookie without another proof. Repeat after removal. A timeout or voluntary token revocation does not prove this. Measure the Synapse allowance separately (immediate use and expiry). §13.5 | CI |
+| I1-20 | matrix-rust-sdk finishes an OAuth login whose redirects the client followed itself, and the session syncs. Record the SDK calls used. §13.1 | CI |
+| I1-21 | Probe native loopback/private-use callbacks in query mode and HTTPS callbacks in fragment mode, recording which forms MAS accepts. At least one usable form must pass; every supported form preserves registered query parameters, validates state and the expected mode, rejects duplicate/ambiguous parameters, and reads the code without requesting the callback or any non-HTTPS URL. §13.1, SIWK §3.6.1.1, AC-10 | CI |
+| I1-22 | The upstream sign-in is run with the client's cookie jar on and off; record whether MAS needs its cookies returned. The client discards the cookies after the sign-in. §13.1, SIWK §3.6.1 | CI |
+| I1-23 | Block MAS’s receiving back-channel logout endpoint, remove the sign-in at the stand-in provider, and measure Matrix access while a hostile client retains refresh tokens and MAS cookies, continuously refreshes, and attempts to obtain fresh sessions. Prove a finite server-enforced maximum, including any final access-token TTL/cache delay, and record the settings. Inactivity expiry or voluntary credential disposal is not a pass; if no bound is supported, the OIDC profile fails this requirement. §13.1, §13.7, O16 | CI |
+
+**Exit:** Report I1-01–03 and I1-12–23 individually. I1-04–11 remain reserved for the [personal-session prototype results](../../research/i1-evidence.md) associated with O19. Development proceeds with stock MAS; production exit requires I1-19, I1-23 and I1-24–30 below on the candidate build.
+
+**Operator settings and upgrade behavior (§13.3).** Run I1-24–27 with both a stock browser-based Matrix client and the did-chat core. Record the current stock sign-in, refresh and cross-signing reset flows as the baseline.
+
+| ID | MAS configuration | Required outcome |
+|---|---|---|
+| I1-24 | Neither setting configured | Test a fresh installation and an upgrade with the existing configuration untouched. Sign-in, refresh and reset match the baseline without additional prompts. Include a browser session and refresh token issued before the upgrade. |
+| I1-25 | Fresh reset authentication only | I1-19 passes. Routine sign-in and refresh match the baseline. |
+| I1-26 | Session deadline only | I1-23 passes at the configured deadline. Before it, ordinary refresh and reset match the baseline. |
+| I1-27 | Both enabled | Both gates pass together. After a valid user signs in again at the deadline, the client resumes on the same Matrix device with its existing encryption keys. This is the configuration required for did-chat production. |
+
+| ID | Production qualification |
+|---|---|
+| I1-28 | Enable the deadline on existing sessions with recent, expired and unknown authentication times. Exercise OAuth, browser reauthorization and legacy Matrix SSO/token login. Measure denial of access with a token issued just before expiry, including cache delay, and record the selected interval and effective bound. |
+| I1-29 | Verify fresh upstream proof and transaction binding with real did-login, including an already signed-in user. Exercise the supported headless reset in the core, single-use approval, removed keys and ordinary first-time setup. With the password-enabled MAS fixture, verify equivalent fresh local authentication for reset and deadline expiry. |
+| I1-30 | Rehearse upgrading an existing deployment to the candidate, preserving account links, devices and encryption keys. Repeat for the return from patched MAS to a released upstream candidate before switching the production pin. |
+
+**Consent boundary (I1-12).** The client core starts the authorization using the trusted MAS, its own registered native client, callback, exact purpose-specific scopes, fresh state and PKCE. Keep one isolated cookie jar for this attempt. Bind the grant identifier from MAS's response to that initial request. Approve once, only after the expected upstream step, only at that grant's HTTPS consent URL on the same MAS, with its expected form and anti-forgery token. Reject an unsolicited link, another grant or client, extra scope, changed form action or callback, or unexpected page. Verify callback state and redeem with the original verifier. App code never approves a form or receives a cookie.
+
+The MAS fork is the planned production path. Open the Element issue before patch development, then submit the changes as pull requests. Record the agreed headless interface and upstream freshness contract as handoffs. Whether to retain personal sessions as a break-glass option remains open under O19.
+
+A client never switches profiles on error. Keep production blocked until the selected build passes qualification. Record the decision and the tested server settings before production release.
+
+### I2. Real provider and MAS integration
+
+**Dependencies:** I1 observations and did-root-auth P6A/P7. Development validation uses the real provider, stock MAS and Synapse. I2-18 and I2-20 remain production gates.
+
+**Entry:** Real did-login image available, I1 findings recorded.
+
+- [x] Use the exact did-root-auth revision in `deploy/did-root-auth.rev` for the stock provider and matching conformance sources. H2-01 separately requires a committed pin that includes signup evaluation.
+- [x] Register MAS with pairwise subjects and required back-channel logout. Use its approved upstream client authentication and a separate public native client with PKCE. I1-23 remains blocked.
+- [x] Serve the provider base URL, `mode: oidc` and upstream client ID through trusted Matrix discovery. Use org.oma3.chat.did_login in every deployment (O2, decided).
+- [x] Build the stock provider from the sibling checkout for local tests. Keep provider operator access private.
+
+| # | Test | Runs |
+|---|---|---|
+| I2-04 | Discovery serves the trusted provider base URL, mode `oidc` and MAS’s client ID at did-login. The signed audience uses the provider origin. §13.6 | CI |
+| I2-10 | Build the stock release image from did-root-auth and record the digest. Verify administrator credential isolation and the build checkout against `deploy/did-root-auth.rev`. | CI |
+| I2-11 | With the bundle's configuration, did-login has MAS as its only registered service and holds no MAS or Synapse administrator credential. A test client signs up at did-login and signs in to MAS through it without a browser, and its Matrix calls work. §13.1, §13.7, AC-2 | CI |
+| I2-12 | Removing a device at did-login ends its MAS session through back-channel logout within the time I1-15 recorded; locking the account ends all of them; neither can sign in again. §13.1, AC-5 | CI |
+| I2-13 | A pending account in approval mode gets no did-login token and so cannot reach MAS; once unlocked it signs in. O7 | CI |
+| I2-14 | Two devices of one account sign in to the same Matrix user, each with its own device. AC-8 | CI |
+| I2-15 | Reapplying the bundle's configuration, and deleting and re-registering MAS with did-login on the same host, leave every account's `sub` and Matrix user unchanged. A registration change that would move MAS's redirect URI to another host, or change its subject type, is refused by did-login, and nothing changes. §13.7, AC-9, did-root-auth D22, D24 | CI |
+| I2-16 | With did-login's setting that requires a logout URI on, registering MAS without one is refused. §13.7, did-root-auth §17.1 | CI |
+| I2-17 | An independent probe using did-root-auth’s sign-in library refuses an authorization response naming another `client_id` or `issuer`; another service’s sign-in cannot complete as MAS’s. This test does not depend on the shared core, which is built after I2 and repeats the check in P1-15. §13.1, §13.6 | CI |
+| I2-18 | Repeat I1-23 against real did-login: block MAS’s receiving logout endpoint, remove a key, and retain/use refresh tokens and MAS cookies continuously, including attempts to create fresh sessions. All Matrix access ends within the server-enforced bound recorded in §13.7. No finite bound means failure, not a documented pass. §13.1, §13.7, AC-5 | CI |
+| I2-19 | Discovery and deployment use upstream OIDC for either MAS build. Reject unexpected modes. | CI |
+| I2-20 | On the OIDC profile, reset approval works end to end through MAS with fresh signed authentication at real did-login; removed or unenrolled keys cannot approve it. No reset integration/admin credential is installed. §13.5 | CI |
+
+**Exit:** Run I2-18 and I2-20 with real did-login on the qualified production candidate. Report those outcomes separately from development results. Development can pass while production remains blocked. The [I2 evidence](../../research/i2-evidence.md) also preserves the earlier personal-session measurements under O19.
+
+### I3. Matrix acceptance
+
+**Dependencies:** I2; did-root-auth P8. **Status:** `not_started`.
+
+- [ ] Run did-root-auth's sign-up, login, and device scenarios against this integration where they reach Matrix, and record real token timing.
+- [ ] Use the local environment's second homeserver for audience separation.
+
+| # | Test | Runs |
+|---|---|---|
+| I3-01 | Renewing a token after encryption setup keeps the device ID and identity keys; peers see no new device. Moved from did-root-auth P7-14. AC-4 | CI |
+| I3-02 | Measure expiry and revocation after sign-in, removal and lock, including introspection caching and a lost logout with retained active credentials. §13, AC-5 | CI |
+| I3-03 | Both DID suites sign up through each MVP admission mode, and their tokens work for Matrix calls. did-root-auth AC-3 | CI |
+| I3-04 | On the two-homeserver profile, a signature for one homeserver's did-login is rejected at the other. AC-7 | CI |
+| I3-05 | Pending upstream accounts cannot sign in. Unlock grants access to the same account (I2-13). O7 | CI |
+| I3-06 | For the selected profile, signup key A creates account A, authorized key B enrolls and A is removed. B signs as `did=B, account_id=A` and reaches the same Matrix user with its own device. Removed A cannot sign in or recreate the account through signup. With OIDC, the stored subject also stays unchanged. Exercise continuity through an active enrollment. A MAS browser session alone cannot authorize a new enrollment (§13.4). did-root-auth D26 | CI |
+
+**Exit:** I3-01 to I3-06 pass. Encrypted messaging and verification between clients (AC-6) are proved by P1. **Evidence:** status line and the timing report.
+
+## 10. Signup and account continuity
+
+### H1. Direct signup and client continuity
+
+**Dependencies.** I2, P1 and provider-side decision checks. **Status.** `in_progress`. H1-01, H1-03, H1-04 and H1-06 passed for the direct client on the local stack. H1-02, H1-02a and H1-05 are deferred.
+
+| ID | Test | Runs |
+|---|---|---|
+| H1-01 | Start new and returning logins with the real provider. In a separate consent check present a form for a different grant, then complete a clean attempt. Require rejection of the first and a bound consent, matching callback state, PKCE code exchange, SDK sync and ordinary MAS refresh on the second. | CI, local I1/I2/P1 |
+| H1-02 | With an authenticated personal admission account, try registering a signup key with missing or mismatched possession proof, then with valid proof. Require only the valid registration to succeed. Sign up with the account key. Authorize one device-bound key per phone and sign in to Matrix with that device. Adding the second phone must require neither the first phone nor a new signup decision. | Deferred, admission-service fixture and two phones |
+| H1-02a | Start with synced material for one account. Compare the full verified `whoami` and homeserver with the association before opening the store or importing secrets. Try another user or server and a cancelled or superseded callback. Require rejection without opening or modifying either store. The matching active transaction may proceed. | Deferred, core and native app |
+| H1-03 | Hold four new signed signup decisions open against one PostgreSQL cluster. While they wait, sign in an existing account, refresh another and send an encrypted event. Require successful decryption and bounded signup concurrency. Repeat with an unavailable evaluator, concurrent attempts and an expired operation. Record handler, decision and database headroom for returning users. | CI, local stack and provider database suite |
+| H1-04 | Start agent setup with a denied, unavailable or busy evaluator, then allow it. Check a fresh signature per attempt, bounded backoff with jitter, Retry-After and one shared 15-minute deadline. Cancel during a wait and inject a terminal signer error. Require each to stop promptly, and explicit resumption to reuse the original key. Retry signup with a removed original key and require denial of account reclamation. | CI, core retry tests and real provider |
+| H1-05 | Enroll a second phone on the established personal account and verify the existing public cross-signing identity before import and sync. Require one MXID, distinct device keys and a trusted encrypted exchange with an agent. Open an older message with and without its Megolm session. Only the matching key decrypts it. Verify server-side key backup and secret storage remain disabled and that a new account cannot take over the old account or store. | Deferred, two physical phones and an agent-side client |
+| H1-06 | Distinguish HTTP 429 and 5xx (including 500), HTML 404, the three SIWK admission answers and provider refusal. Preserve optional status, Retry-After and code. Exercise both signer callbacks, user cancellation, temporary key unavailability, unspecified failure, invalid key or signature output and OS randomness failure. Ordinary outages and local failures stop the attempt. Run both native consumers, check typed fields and verify a missing Java runtime exits nonzero. §14.1 | CI, core and binding tests, P2 consumers |
+
+**Exit.** H1-01, H1-03, H1-04 and H1-06 must pass for the direct implementation, including returning-user isolation and denial of signup by a removed key. Closing the personal contract also requires H1-02, H1-02a and H1-05 on the native implementation, including physical-device evidence.
+
+### H2. Deployment continuity and hosted admission
+
+**Dependencies.** P3, a committed provider revision with evaluation support, and an operator-authorized decision service and test identities. **Status.** `in_progress`. P3-14 qualified hosted issuer invitations. Hosted evaluation and coordinated restore still need evidence.
+
+| ID | Test | Runs |
+|---|---|---|
+| H2-01 | Pin the evaluation-capable provider revision, build from clean checkouts and record the resulting digest. Upgrade an isolated copy using its saved render policy and test both new and existing database roles. Restore the provider secrets, registrations, mappings and stores. Require unchanged discovery, account, Matrix user and device, and connection capacity for returning accounts. Check the mounted caller key, registered public DID and HTTPS decision target on the authorized installation. | Local upgrade/restore and authorized hosted configuration |
+| H2-02 | From an external network, use public TLS with real decision-service fixtures. Exercise denied and eligible new signups, sign in two admitted clients and exchange an encrypted message. Remove one enrollment while retaining its credentials. Confirm delivery ends that session, refresh fails and the other client still works. Record retained-credential behavior separately when delivery is withheld under H3-02. | Authorized hosted operator and external client |
+| H2-03 | Only if replacing the existing upstream, rehearse on a disposable deployment copy. Map existing identities, exercise a collision, log in on the original devices and roll back. Require identical Matrix users and usable device stores before and after rollback, and refusal to link the colliding user. | Conditional, isolated migration rehearsal |
+
+**Exit.** H2-01 and H2-02 require recorded restore and hosted evaluation results. Run H2-03 before any upstream replacement. Switching signup admission alone preserves existing accounts and requires no staging reset.
+
+### H3. Production MAS qualification
+
+**Dependencies.** A MAS candidate with both §13.3 controls and a real did-login build supporting the agreed freshness contract. **Status.** `blocked`. Stock MAS failed I1-19 and I1-23.
+
+| ID | Test | Runs |
+|---|---|---|
+| H3-01 | With an existing cross-signing identity and an authenticated MAS session, request two resets through the supported client flow. Require fresh, transaction-bound upstream proof for each, single use and rejection after key removal. Verify ordinary first-time setup. Repeat the applicable settings cases in I1-24–29 and I2-20. | Production candidate, real provider, browser client and core |
+| H3-02 | Select an absolute session deadline and run I1-23 and I2-18 with logout withheld after removal and credentials still in active use. Measure the last successful use of refresh, cookie reauthorization, legacy login and outstanding access tokens, including Synapse cache delay. Require denial within the accepted bound across all paths, including existing sessions when enabling the policy. Verify eligible users can sign in again on the same device. Measure delivered logout and emergency MAS lock separately. | Production candidate, real provider, browser client and core |
+
+**Exit.** Close H3 only when both controls pass the I1 settings and upgrade suite and real-provider I2 checks. Record the production interval, measured worst case including cache delay, and emergency-lock timing separately.
+
+### Direct-profile evidence, 2026-12-04
+
+`scripts/check ci --phase H1` passed seven core unit checks, one native error conversion check and two live-stack tests with real did-login, MAS 1.28.0, Synapse 1.165.0 and an HTTPS decision fixture. H1-01 rejected consent for another grant in the core and completed new and returning logins, SDK sync and ordinary MAS refresh on the stack.
+
+For H1-03, four of the eight signup handlers waited on four occupied decision slots. PostgreSQL reported zero connections for the provider role at that sample, against a limit of 24. A duplicate signup returned `operation_in_progress` and a fifth distinct applicant received `upstream_unavailable`. With the slots occupied, with one ticket expired, and with the evaluator returning HTTP 503, an existing account signed in on its original device, another rotated its refresh token, and the recipient decrypted the new event. The expired operation’s reply was refused. The decision service’s separate `node scripts/test-local-postgres.mjs evaluation` suite passed both signing algorithms against real did-login and disposable PostgreSQL, including expired-slot reuse across replicas.
+
+The P3 unit and stack runs covered the existing-role change from unlimited to 24 connections, issuer sign-in, retained-refresh rejection after delivered logout, and two-server federation. The I2 and P1 stack runs covered the existing direct-provider and SDK regressions. The [upgrade procedure](../../../deploy/README.md#upgrade-a-running-homeserver) applies the role budget to a running bundle. Hosted decision-based admission, coordinated production restore, I1-19 and I1-23 remain release gates.
+
+### Initial agent setup evidence, 2026-12-04
+
+H1-04 exercised the public setup call through denial, outage and admission. The platform signer received a different signup nonce on every attempt. Cancelling while the subsequent Matrix authorization signature was pending returned `SignupCancelled` within the two-second test limit. Using the same key and directory, the client then resumed and synced while the evaluator was unavailable, without requesting another decision. After enrollment and removal of the original key, that key’s signup returned `account_id_reserved` and the replacement retained the Matrix user. The core unit checks exercised Retry-After, jitter bounds, the shared 15-minute admission deadline and terminal signer errors.
+
+H1-06 verified one signup attempt for an ordinary outage or signer failure. The real provider returned 409 `account_id_reserved` for the removed original key. The binding test checked the optional status, delay (including rounding and zero), and protocol code. With host Java 21, `scripts/check acceptance --phase H1` rebuilt both packages and ran the Swift and Kotlin consumers over loopback HTTPS. They received HTML 429, 500, 501, 502, 503, 504, 599 and 404 with a 13-second delay. Their own public-key and signing callbacks exercised unavailable, cancelled, misconfigured and unspecified failures. Unexpected exceptions and invalid signer output reached the caller with the expected kinds and no HTTP facts or private exception text. The fixture received no signed POST for any local failure. Swift also rejected the untrusted certificate. The Linux Swift consumer passed against the Linux host library. With Java removed from PATH and `JAVA_HOME` unset, the acceptance command exited 1 before packaging. `scripts/check ci --phase P1` and `scripts/check ci --phase I2` passed the existing enrollment, login and renewal cases. `scripts/check ci --phase P3` passed the operator client’s discovery diagnostics and retained-refresh logout check on the disposable bundle.
+
+## 11. Risks
 
 | Risk | Effect | Mitigation |
 |---|---|---|
@@ -154,19 +312,33 @@ Connections are client conventions (spec §8), so the core does not implement th
 | A stale client keeps syncing or writing during credential reload | Lost updates or broken encryption continuity | P1-04 checks the controlled handover and shared-store lock |
 | did-root-auth's sign-in library changes under the core | The core breaks on update | Exact pins (P0-03, P1-12); each bump is its own change |
 | Swift or Kotlin toolchains are unavailable | Packaging incomplete | P2 records it; the core (P1) doesn't depend on it |
+| MAS shows a page during the upstream sign-in | Headless clients and agents cannot sign in through §13.1 | I1-12 checks consent binding on each MAS candidate. An unexpected page blocks that build. Consider an identity assertion grant to MAS once SIWK open issue 6 settles (O5) |
+| MAS ignores back-channel logout for one `sid`, or the logout is lost | A removed device keeps MAS access until MAS's own limits end it, possibly never with refresh tokens | I1-15/I1-23 and I2-18 prove server-enforced limits despite retained refresh tokens/cookies and active use. Standard refresh remains enabled. If no finite bound exists, keep production blocked under D5 |
+| MAS's public host changes, or the homeserver moves to another did-login deployment | Every account gets a new `sub`, so every Matrix user would be new | did-login refuses sector changes (did-root-auth D24); spec §13.7 fixes MAS's host; I2-15. Require the H2-03 migration and rollback rehearsal before changing the upstream identity namespace |
+| Introspection caching delays revocation | A removed key keeps Matrix access | Measure delivered logout in I1-15 and I3-02. |
+| Delivered logout leaves an account session usable | Account lock is ineffective | I1-15 and I2-12 test each device. |
+| did-root-auth’s provider or client contract changes | The integration breaks on update | Exact pins (I2-10); run the stock MAS lifecycle and signed-library tests on each bump |
 
-## 10. Cross-repository work
+## 12. Cross-repository work
 
 - **`did-root-auth`:** the sign-in library this plan pins, and the `did-login` crate and conformance tests the sign-in integration pins (spec §11). This repository changes nothing there.
-- **This repository:** the sign-in integration's plan, which P1 and P3 depend on.
+- **This repository:** I1 supplies the local environment and I2 the integrated provider used by P1 and P3.
 - **`native app`:** apply `docs/handoffs/native-app.md` to the iOS spec. After P2, the app consumes the Swift package and implements the Secure Enclave signer.
-- **This repository, later:** the agent client's spec and plan in `docs/features/agent-client/`.
+- **Future agent client:** [research and candidate scenarios](../../research/agent-client.md) inform any later implementation.
 
-## 11. Completion record
+## 13. Completion record
 
 | Phase | Status | Evidence |
 |---|---|---|
 | P0 | code_complete | 2026-11-24, macOS arm64, Rust 1.100.0. `scripts/check ci --phase P0` passed P0-01–05 with actionlint 1.7.7 and Gitleaks 8.30.1. Also ran `scripts/check build`, `scripts/check fmt`, and `scripts/check lint` in a fresh source-only copy with an empty target directory (unborn branch). Cargo.lock resolves matrix-sdk 0.19.1. Local evidence only. |
-| P1 | code_complete (local) | 2026-11-30: `scripts/check ci --phase P1` passed with the real provider. Two-process rotation, crash recovery, changed identity, fresh verification and both upstream binding checks passed. The source revision pin and physical-device checks remain external. [SDK evidence](client-evidence.md). |
+| P1 | code_complete (local) | 2026-11-30: `scripts/check ci --phase P1` passed with the real provider. Two-process rotation, crash recovery, changed identity, fresh verification and both upstream binding checks passed. Physical-device checks remain external. The stock source pin is in `deploy/did-root-auth.rev`. [SDK evidence](../../research/client-evidence.md). |
 | P2 | code_complete (local packaging) | 2026-11-30: `scripts/check ci --phase P2` built the Apple framework and Kotlin JAR and checked both native consumers. Physical-device integration is external. |
-| P3 | blocked (mirror) | 2026-12-02: P3-14 passed locally and on Wivity staging with public DNS and a Let’s Encrypt certificate. The operator also confirmed automatic recovery after upgrading to `e38ff31` and rebooting. Public checks and the earlier arm64 Mac client (did-chat `7c2c2da`) passed externally against server `e38ff31`. Both used did-root-auth `24181b2`. A hosted `e38ff31` client run against the rebooted server remains unverified. `scripts/check stack --phase P3` passed for the single-server stock bundle, including operator-generated settings, repeat initialization, issuer invitations, local certificate renewal (P3-13), encrypted messaging, direct and proxied ingress plus sign-in and signed logout under exhausted client budgets (P3-11), retention, the existing federation allowlist regression and the Sygnal smoke. P3-12 is pending for a second member. `scripts/check mirror --phase P3` exited 77. [Deployment results](deployment-evidence.md). |
+| P3 | blocked (mirror) | 2026-12-02: P3-14 passed locally and on a member staging server with public DNS and a Let’s Encrypt certificate. The operator also confirmed automatic recovery after upgrading to `e38ff31` and rebooting. Public checks and the earlier arm64 Mac client (did-chat `7c2c2da`) passed externally against server `e38ff31`. Both used did-root-auth `24181b2`. A hosted `e38ff31` client run against the rebooted server remains unverified. `scripts/check stack --phase P3` passed for the single-server stock bundle, including operator-generated settings, repeat initialization, issuer invitations, local certificate renewal (P3-13), encrypted messaging, direct and proxied ingress plus sign-in and signed logout under exhausted client budgets (P3-11), retention, the existing federation allowlist regression and the Sygnal smoke. P3-12 is pending for a second member. `scripts/check mirror --phase P3` exited 77. [Deployment results](../../research/deployment-evidence.md). |
+| I1 (stock MAS) | blocked | 2026-11-30: `scripts/check stack --phase I1` exited 1; the unused allowance expired at 601.0 s. The supplemental pinned OIDC compatibility suite ran separately. I1-19 and I1-23 failed on the pinned MAS. See [stock MAS probe results](../../research/i1-stock-mas.md). |
+| I2 (stock MAS) | blocked (production), local checks passed | `scripts/check stack --phase I2` exercised the two-device lifecycle, account approval/lock and stable subjects after registration changes. I2-18 and I2-20 remain blocked. [Local test results](../../research/i2-evidence.md). |
+| I3 | not_started | This phase requires did-root-auth P8 integrated acceptance. I1 and I2 record their own expiry measurements, enrollment tests and outstanding reset gate. |
+| H1 | in_progress | H1-01, H1-03, H1-04 and H1-06 passed locally. Personal enrollment and two-phone checks remain deferred. [Direct-profile evidence](#direct-profile-evidence-2026-12-04) and [initial setup evidence](#initial-agent-setup-evidence-2026-12-04). |
+| H2 | in_progress | P3-14 records the issuer-invitation profile. Hosted evaluation and coordinated restore remain pending under H2-01 and H2-02. |
+| H3 | blocked | I1-19 and I1-23 remain open. Repeat the corresponding I2 tests with real did-login. |
+
+The November 24 [I1 feasibility results](../../research/i1-evidence.md) and [I2 conformance results](../../research/i2-evidence.md#personal-session-prototype-2026-11-24) cover the personal-session prototype. Its code was removed on 2026-11-30 in `8eb274d`. [O19](spec.md#12-open-decisions) leaves open whether to retain the design as a break-glass option.

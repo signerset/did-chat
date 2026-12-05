@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use did_login_client::{Error as SignError, PlatformSignature, Signer};
+use did_login_client::{PlatformSignature, Signer, SignerError};
 use ed25519_dalek::{Signer as _, SigningKey};
 use rand::RngCore;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ struct Software {
 }
 #[async_trait]
 impl Signer for Software {
-    fn public_jwk(&self) -> Result<Value, SignError> {
+    fn public_jwk(&self) -> Result<Value, SignerError> {
         if self.ec {
             let key = p256::ecdsa::SigningKey::from_slice(&self.seed).unwrap();
             let p = key.verifying_key().to_encoded_point(false);
@@ -25,7 +25,7 @@ impl Signer for Software {
             )
         }
     }
-    async fn sign(&self, msg: &[u8]) -> Result<PlatformSignature, SignError> {
+    async fn sign(&self, msg: &[u8]) -> Result<PlatformSignature, SignerError> {
         if self.ec {
             let sig: p256::ecdsa::Signature = p256::ecdsa::SigningKey::from_slice(&self.seed)
                 .unwrap()

@@ -10,7 +10,7 @@ The identity-change test preserved the observer’s trust database, restored a d
 
 ## Historical prototype
 
-On 2026-11-24, `scripts/check ci --phase P1` passed against fresh PostgreSQL, MAS 1.28.0, Synapse 1.165.0 and the compiled provider. The Rust client used matrix-sdk 0.19.1 and did-login-client 0.1.0. The selected profile is `personal_sessions`. The I1 decision makes standard MAS refresh, refresh-token rotation and upstream authorization callback tests inapplicable to this build.
+On 2026-11-24, `scripts/check ci --phase P1` passed against fresh PostgreSQL, MAS 1.28.0, Synapse 1.165.0 and the compiled provider. The Rust client used matrix-sdk 0.19.1 and did-login-client 0.1.0. That prototype used `personal_sessions`. Its results below cover the earlier build. The stock OIDC run above exercises MAS refresh and the upstream callback.
 
 | Tests | Local observation |
 |---|---|

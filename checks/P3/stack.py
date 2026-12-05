@@ -74,6 +74,11 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         initialize = ["deploy/operator","initialize","--project-name","didchat-"+instance,"--env-file",output/"compose.env","--private-settings",private]
         run(initialize)
         run(initialize)
+        assert query("SELECT rolconnlimit FROM pg_roles WHERE rolname='didlogin'") == "24"
+        # Rehearse upgrading a cluster created before the provider had a role budget.
+        query("ALTER ROLE didlogin CONNECTION LIMIT -1")
+        query("ALTER ROLE didlogin CONNECTION LIMIT 24")
+        assert query("SELECT rolconnlimit FROM pg_roles WHERE rolname='didlogin'") == "24"
         assert query("SELECT datcollate || '/' || datctype FROM pg_database WHERE datname='synapse'")=="C/C"
         ca = work/"client-ca.pem"
         shutil.copyfile(private/"mas/ca.pem", ca)

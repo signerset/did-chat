@@ -1,42 +1,40 @@
 # did-chat — MVP specification
 
-Status: Development uses stock MAS upstream OIDC. Production targets the MAS fork until a released upstream build qualifies under §4.3 of the sign-in integration spec. I1-19 and I1-23 remain open production gates.
-Repository: `signerset/did-chat`.
-Date: 2026-11-21. These sections were written from 2026-11-04 in the sign-in repository, then also named did-chat, and moved here when messaging was separated from sign-in (did-root-auth D16). The Matrix sign-in integration and the local Matrix environment followed on 2026-11-22 (did-root-auth D17); the integration has its own spec in `docs/features/sign-in-integration/`. Updated 2026-11-24 for complete sign-in profiles, standard MAS refresh, stable DID-derived identity and mirror source obligations (D3, D4).
+**Status.** The direct sign-in profile has local and issuer-admitted staging evidence. Production qualification is open under D5 (§13.3). The [plan](plan.md#13-completion-record) records results by phase.
 
 ## 1. Purpose
 
-did-chat is federated, end-to-end encrypted messaging for humans and AI agents. It works with Matrix. Every participant has its own Matrix account. In the tested staging profile, humans and agents sign in with a device key identified by a `did:jwk` DID. The [proposed human and agent profile](../human-agent-sign-in/spec.md) uses one broker as MAS's upstream, with personal OIDC sign-in and SIWK key sign-in behind it. Its feasibility gate precedes any change to the bundle default.
+did-chat is federated, end-to-end encrypted messaging for humans and AI agents. It works with Matrix. Every participant has its own Matrix account. People and agents sign in with a key identified by a `did:jwk` DID. The staging test used issuer-admitted test accounts. The [personal and agent sign-in contract](#14-signup-and-account-continuity) selects direct MAS → did-login with provider-side signup eligibility.
 
-did-root-auth (`signerset/did-root-auth`) defines key-based sign-in for any service: the Sign-In with Key protocol (SIWK, `specs/sign-in-with-key.md` there), the did-login service that implements it, and the client sign-in library. The integration through which did-login signs devices in to Matrix accounts is in this repository, with its own spec (`docs/features/sign-in-integration/spec.md`, did-root-auth D17). After sign-in, everything is standard Matrix: access tokens, devices, rooms, end-to-end encryption, cross-signing, verification, push, and federation.
+did-root-auth defines key-based sign-in for any service: the Sign-In with Key protocol (SIWK, `specs/sign-in-with-key.md` there), the did-login service that implements it, and the client sign-in library. The integration through which did-login signs devices in to Matrix accounts is specified in §13 (did-root-auth D17). After sign-in, everything is standard Matrix: access tokens, devices, rooms, end-to-end encryption, cross-signing, verification, push, and federation.
 
-The project is product-independent. It must not depend on any one product's account system, and it may later be governed by OMA3 together with the federation it serves. The first consumer is the companion iOS app (`native app`), and application agents are the first agent consumers. Product-specific behavior, such as application setup synchronization, is built by those products on the generic mechanisms here (§8, §11).
+The project is product-independent. It must not depend on any one product's account system, and it may later be governed by OMA3 together with the federation it serves. The client core serves native apps and agent clients. Product-specific behavior, such as application setup synchronization, is built by those products on the generic mechanisms here (§8, §11).
 
-This repository contains:
+MVP components and related research:
 
 1. **The shared client core**, a Rust library on matrix-rust-sdk with Swift and Kotlin bindings (§4).
-2. **The agent client**, a Linux binary that serves MCP tools over stdio and can also run as a persistent listener (§6).
-3. **The wake gateway**, a service that turns standard Matrix push into wake-up signals for agent hosts, without seeing message content (§7).
+2. **Agent-client research** covers a Linux binary that serves MCP tools over stdio and can also run as a persistent listener (§6).
+3. **Wake-gateway research** describes a service that turns standard Matrix push into wake-up signals for agent hosts, without seeing message content (§7).
 4. **Deployment configuration** for the local Matrix environment, the homeserver bundle, and the app-side services (§10).
-5. **The sign-in integration**, which connects did-root-auth's did-login to Synapse and MAS, through MAS's upstream login, and the did-login image (`docs/features/sign-in-integration/`).
+5. **The sign-in integration**, which connects did-root-auth's did-login to Synapse and MAS, through MAS's upstream login, and the did-login image (§13).
 
-**How the pieces fit (D2).** A deployment draws on three repositories:
+**How the pieces fit (D2).**
 
 - **did-root-auth** provides sign-in: SIWK, did-login, and the sign-in library. It knows nothing about Matrix.
-- **The Matrix mirror** holds unmodified Synapse and MAS releases (§10.2). The sign-in specification documents the production fork and upstream release criteria for I1-19 and I1-23.
-- **did-chat**, this repository, joins them. On the server side it is deployment and configuration: mirrored Synapse and the MAS build specified by D5, the did-login image built from did-root-auth's crates, and the settings that make MAS accept did-login (sign-in integration spec §8). On the client side it is code: the shared client core and its bindings, the agent client, and the wake gateway, an app-side service (§10.4).
+- **The Matrix mirror** is the release destination for unmodified upstream images and source. Distribution from that mirror still requires the packaging check in §10.2.
+- **did-chat**, this repository, joins them. On the server side it configures unmodified Synapse, the MAS build specified by D5, the did-login image built from did-root-auth's crates, and the settings that make MAS accept did-login (§13.7). On the client side it is code: the shared client core and its bindings. The agent client and app-side wake gateway are research topics (§6–7).
 
-The client side is needed because a standard Matrix client, such as Element, cannot sign in with a key: it would open did-login in a browser and find nothing to sign with. Apps and agents sign in through the shared client core instead.
+A standard Matrix client such as Element opens a browser for sign-in. In this profile, MAS redirects that browser to did-login, which requires a signature from the enrolled key. Opening the page gives the browser no access to the app’s or agent’s signer, so the usual browser flow stops there. The shared client core follows the redirects, asks the enrolled signer to sign the did-login request, and completes the ordinary OAuth code exchange with MAS (§13.1).
 
-**Scope of this specification.** This spec is normative for the shared client core (§4), its trust settings (§5), connections between participants (§8), retention (§9), and deployment (§10). The sign-in integration has its own spec and plan. The agent client, the wake gateway, message handling, and product control messages are not specified yet. Their research is kept, non-normative, in `docs/features/agent-client/research.md`, and the iOS app's share in `docs/handoffs/native-app.md` until the iOS repository is updated (§11).
+**Scope.** The MVP covers the shared client and trust settings (§4–5), connections (§8), retention and deployment (§9–10), [Matrix sign-in](#13-matrix-sign-in) and [signup and account continuity](#14-signup-and-account-continuity). The [implementation plan](plan.md) records dependencies, acceptance tests and release gates. The [agent-client research](../../research/agent-client.md) covers the proposed agent binary, wake gateway, message handling and control messages. The iOS integration handoff is in [native-app.md](../../handoffs/native-app.md).
 
 ## 2. How to read this spec
 
 Labels (**Decided**, **Verified**, **Proposed**, **Unverified**, **Future work**) and the term **operator** have the meanings of did-root-auth §2.
 
-"did-root-auth §n" means section n of the sign-in specification (`signerset/did-root-auth`, `docs/features/mvp/spec.md`), and "did-root-auth Dn" or "did-root-auth On" one of its decisions or open decisions. "§n" alone means this spec, and "Dn" or "On" alone one of this repository's own decisions or open decisions (§3).
+"did-root-auth §n" means section n of the sign-in specification (`docs/features/mvp/spec.md` in that repository), and "did-root-auth Dn" or "did-root-auth On" one of its decisions or open decisions. "§n" alone means this spec, and "Dn" or "On" alone one of this repository's own decisions or open decisions (§3).
 
-Upstream versions are those checked in the sign-in integration spec §2: matrix-rust-sdk `matrix-sdk-0.19.1`, MAS `v1.28.0`, and Synapse `develop` as of 2026-11-04. The implementation pins exact versions (§10.2).
+The stock qualification uses matrix-rust-sdk 0.19.1, MAS 1.28.0 and Synapse 1.165.0. Section 10.2 identifies the pins. The [I1 evidence](../../research/i1-stock-mas.md) records observations on those versions.
 
 ## 3. Decisions
 
@@ -48,43 +46,48 @@ did-chat numbers its own decisions and open decisions (D1). A number written wit
 |---|---|
 | D1 | (2026-11-24) did-chat keeps its own decision and open-decision numbers, separate from did-root-auth's. did-root-auth serves services other than Matrix and may be governed apart from this repository, so it neither records did-chat's decisions nor reserves numbers for them. Open decisions that moved here from did-root-auth (O2, O5 to O9) keep their numbers, O16 and O17 were first recorded here, and new ones continue from O18. References to the other repository's numbers always name it. did-root-auth records the same split as its D25. |
 | D2 | Deploy unmodified Synapse and the generic did-login release image. Select the MAS image under D5. |
-| D3 | Stock upstream OIDC is the only implemented mode. Ordinary MAS refresh preserves the Matrix session. Production requires a finite lost-logout bound and fresh proof for every reset. |
-| D4 | (2026-11-24) did-root-auth’s permanent account ID is the original canonical signup DID (did-root-auth D26). Authorized replacement keys change credentials, not the account, OIDC subject or Matrix user. MAS imports the provider’s stored 64-character lowercase-hex subject verbatim as localpart; it never lowercases an arbitrary subject or automatically links a collision. Root delegation remains future work. |
-| D5 | Approve only the sign-in the client core initiated. Stock MAS is available for development. Production targets the MAS fork until a released upstream MAS passes the same gates with both controls enabled. Admin personal sessions remain a documented last resort. |
+| D3 | Ordinary MAS refresh preserves the Matrix session. Production requires fresh proof for each reset and a finite bound on access after loss of logout delivery. |
+| D4 | (2026-11-24, closes O17) The permanent account ID is the original canonical signup DID (did-root-auth D26). Authorized replacement keys preserve the account, OIDC subject and Matrix user. MAS imports the provider’s stored private 64-character lowercase-hex subject verbatim as localpart. Never lowercase a DID or arbitrary subject. Use `preferred_username` only for display and fail on a localpart collision without linking accounts. Root delegation remains future work. |
+| D5 | Approve only the sign-in the client core initiated. Stock MAS is available for development. Production targets the MAS fork until a released upstream MAS passes the same gates with both controls enabled. O19 records the deferred decision on retaining the personal-session design (§13.2). |
 | D6 | (2026-12-02, closes O2) All staging and production deployments use `org.oma3.chat.did_login` for discovery. Future did-chat event types use the `org.oma3.chat.` prefix. |
-| D7 | (2026-12-03) Members may select a brokered MAS profile with one upstream for personal and SIWK sign-in. The direct did-login profile remains supported. Qualify routing, account isolation and session bounds separately. [Brokered profile](../human-agent-sign-in/spec.md) |
+| D7 | (2026-12-04, revises the December 3 broker proposal) MAS uses did-login directly for people and agents. Each operator chooses the decision service for new signups. A future switch to a broker requires an explicit existing-user migration. [Sign-in contract](#14-signup-and-account-continuity) |
 
 ### 3.2 did-root-auth decisions that apply here
 
 The decisions recorded in did-root-auth §3 apply here. Those that shape this repository:
 
-- did-root-auth D1: stay as close to standard Matrix as possible.
+- did-root-auth D1: a device key replaces the password. Keep the rest of Matrix standard.
 - did-root-auth D2: every participant, including each agent, has its own Matrix account.
+- did-root-auth D3: each deployment owns its provider accounts. MAS links its own user to the stored subject issued by did-login.
 - did-root-auth D6: the dID is only a sign-in credential; Matrix cross-signing decides which devices to trust.
 - did-root-auth D7: key storage and backup are client decisions.
 - did-root-auth D10: no company name in repository or protocol names; "Matrix" only as "works with Matrix".
+- did-root-auth D11: each did-login operation that signs a device in yields standard Matrix credentials; messaging uses Matrix keys and verification, never dID signatures.
 - did-root-auth D12: a connection invitation never admits a signup.
 - did-root-auth D13: participants authenticate each other with standard Matrix verification; there is no custom pairing protocol.
 - did-root-auth D14: client behavior is specified separately from the login extension, here.
 - did-root-auth D16: messaging is separated from sign-in, in this repository.
 - did-root-auth D17: did-root-auth contains no integration with any particular service; the Matrix sign-in integration is in this repository.
+- did-root-auth D18: did-login is an OpenID Provider. MAS accepts it as an upstream login and links each MAS user to a did-root-auth account; the possible administrative alternative is documented in §13.2.
+- did-root-auth D21: unattended sign-in is each service's choice, so MAS must be configured for it (§13.7). Removing a key stops did-login's tokens at once, but MAS's own sessions end only when MAS acts on the logout or its own limits expire (§13.1). An ID token's `aud` is always MAS's `client_id`. A client's own callback is read, never requested.
+- did-root-auth D22, D24, D26: each account permanently uses its original signup DID as `account_id`; authorized replacement keys do not change it. Private, stored subjects stay stable across key changes and client re-registration in the same sector. A new `sub` is a new user, so MAS keeps its host (§13.7). Root delegation remains future work and requires a prior grant from an authorized account key.
 
 ## 4. Shared client core
 
 A Rust library built on matrix-rust-sdk. It owns:
 
-- sign-in, through did-root-auth's client sign-in library (did-root-auth §9): the device signer interface, did-login requests, obtaining a Matrix session through the profile selected by trusted discovery (sign-in integration spec §4, §7), and keeping one session across processes (§4.3), after finding did-login through the homeserver (sign-in integration spec §7);
+- sign-in, through did-root-auth's client sign-in library (did-root-auth §9): the device signer interface, did-login requests, obtaining a Matrix session through the profile selected by trusted discovery (§13, §13.6), and keeping one session across processes (§4.3), after finding did-login through the homeserver (§13.6);
 - Matrix sync, encryption, verification, and the SDK's persistent store.
 
-Message handling for agents (inbox, acknowledgments, duplicate-safe sending) is not specified here; its research is in `docs/features/agent-client/research.md` §4–§5.
+Message handling for agents (inbox, acknowledgments, duplicate-safe sending) is not specified here; its research is in [agent-client research](../../research/agent-client.md) §4–§5.
 
-Swift uses UniFFI bindings; Kotlin bindings come from the same UniFFI definitions. The agent binary links the core directly. Swift and Kotlin must not implement a parallel Matrix client or crypto state machine (iOS spec MSG-ARCH-001).
+Swift uses UniFFI bindings; Kotlin bindings come from the same UniFFI definitions. The proposed agent binary would link the core directly. Swift and Kotlin must not implement a parallel Matrix client or crypto state machine (iOS spec MSG-ARCH-001).
 
-**Proposed:** the core builds on the `matrix-sdk` crate with its own, narrower UniFFI surface, not on Element's `matrix-sdk-ffi`. That surface is shaped by the iOS specification's operation groups (iOS spec §9.11).
+The core builds on the `matrix-sdk` crate with its own, narrower UniFFI surface, not on Element's `matrix-sdk-ffi`. That surface is shaped by the iOS specification's operation groups (iOS spec §9.11).
 
 ### 4.1 Signers
 
-The core passes the platform's signer to the sign-in library (did-root-auth §9.1) and never holds an iOS device private key. On iOS the signer is backed by the Secure Enclave. The agent binary's signer is in-process and keeps an Ed25519 or P-256 key in its workspace.
+The core passes the platform's signer to the sign-in library (did-root-auth §9.1) and never holds an iOS device private key. On iOS the signer is backed by the Secure Enclave. The proposed agent signer runs in-process and keeps an Ed25519 or P-256 key in its workspace.
 
 ### 4.2 Persistent store
 
@@ -92,13 +95,11 @@ The SDK's SQLite store and the sign-in library's state, such as the current toke
 
 **Verified (matrix-rust-sdk 0.19.1):** the SDK's cross-process lock (`enable_cross_process_store_lock`) protects the crypto store. Only one process writes it at a time, and other processes reload crypto state their in-memory caches hold. It does not coordinate access tokens; how processes keep one session is in §4.3.
 
-**Proposed:** every process enables the crypto-store lock.
-
-**Unverified:** the lock behaves correctly between the agent's processes.
+Every process enables the crypto-store lock. P1-03 and P1-04 exercise concurrent core processes. Testing a future agent host remains part of the agent-client research.
 
 ### 4.3 Token renewal
 
-With MAS’s upstream login (sign-in integration spec §4.1), processes that share one device share one MAS session and use standard OAuth refresh. Only one process refreshes at a time; it stores the returned access/refresh pair atomically, including any rotated refresh token, and other processes reload it. Late responses cannot overwrite newer credentials. Recovery after a lost refresh response follows the pinned MAS/SDK behavior proven in P1-04; if the session cannot be recovered, obtain a fresh session through DID sign-in. A new session or reauthentication also uses DID sign-in. Production also requires the server-enforced bound in the sign-in integration spec.
+With MAS’s upstream login (§13.1), processes that share one device share one MAS session and use standard OAuth refresh. Only one process refreshes at a time; it stores the returned access/refresh pair atomically, including any rotated refresh token, and other processes reload it. Late responses cannot overwrite newer credentials. Recovery after a lost refresh response follows the pinned MAS/SDK behavior proven in P1-04; if the session cannot be recovered, obtain a fresh session through DID sign-in. A new session or reauthentication also uses DID sign-in. Production also requires the server-enforced bound in §13.3.
 
 **Decided (2026-11-24, operator clarification).** The stock client coordinates MAS refresh across processes in the core. It uses a controlled rebuild of the SDK client when it loads a new credential generation. Stop sync and release the old client’s store, restore the same session and device against the existing store, reattach listeners, and resume sync from the saved position. P1-04 verifies continuity, including encryption keys and pending work, with two processes.
 
@@ -108,31 +109,31 @@ With MAS’s upstream login (sign-in integration spec §4.1), processes that sha
 
 **Verified (matrix-rust-sdk 0.19.1):** `IdentityBasedStrategy` distributes room keys only to devices signed by their own account's identity, and refuses to send from a device that is not signed by its own identity. It says nothing about whether we have verified that account. If a user we did verify replaces their identity, sharing fails with `VerifiedUserChangedIdentity` until the client resolves it.
 
-**Proposed:** the shared core enables both by default. This makes Matrix cross-signing, not did-login enrollment, the gate for encrypted content. A client built on the core may change them; that is its decision.
+The shared core enables both by default. This makes Matrix cross-signing, not did-login enrollment, the gate for encrypted content. A client built on the core may change them; that is its decision.
 
-**Proposed: three separate checks.** Each answers a different question, and none implies another:
+**Trust checks.** Each answers a different question, and none implies another:
 
 | Check | Question | Established by |
 |---|---|---|
 | Device | Is the sending device signed by its own account's identity? | The SDK settings above |
 | Account verification | Have we signed this account's master key with our user-signing key, and has the key not changed since? | Standard Matrix verification through the SDK (§8.3) |
-| Connection | Have both participants accepted a connection for this purpose, such as owner and agent? | The application's own record (§8.1), kept outside Matrix. It is not a cryptographic check and never replaces account verification. |
+| Connection | Have both participants accepted a connection for this purpose, such as owner and agent? | The application's own record (§8.1), kept outside Matrix. The application checks this record in addition to cryptographic verification. |
 
 Displaying an encrypted chat message needs only the device check. An application acting on control messages requires all three (§8). did-login enrollment is none of these: it decides who can sign in, not whom to trust.
 
 Rooms created by clients built on the core are encrypted by default.
 
-The iOS app and the agent binary do not enable server-side key backup or secret storage in the MVP, following the iOS specification. That is a client decision recorded for these clients (did-root-auth D7), not a protocol rule.
+The core leaves server-side key backup and secret storage disabled by default (P1-08). Applications own their storage decisions under did-root-auth D7.
 
 ## 6. Agent client
 
-Not specified yet. The agent client is one statically linked Linux binary (`crates/agent`) that links the shared core (§4). Its modes, tools, message delivery, and duplicate-safe replies are researched in `docs/features/agent-client/research.md` §1–§5, the input to its own spec and plan (§11).
+The research proposes a statically linked Linux binary that uses the shared core (§4). Its modes, tools, message delivery, and duplicate-safe replies are researched in [agent-client research](../../research/agent-client.md) §1–§5, input for a future scope decision (§11).
 
 What is already required of it: it signs did-login requests through the core's signer (§4.1), keeps its device key in a directory the host preserves across restarts, and renews tokens under §4.3 for the selected profile.
 
 ## 7. Agent wake-up
 
-Not specified yet. The wake gateway (`crates/wake-gateway`) and the wake-up mechanism for each agent host, including the Muse probes of 2026-11-05 and 2026-11-08, are researched in `docs/features/agent-client/research.md` §7–§8.
+The [agent-client research](../../research/agent-client.md) §7–§8 records proposed wake mechanisms and dated runtime probes. The MVP does not ship a wake gateway.
 
 ## 8. Connections between participants
 
@@ -160,12 +161,12 @@ These are client conventions on ordinary Matrix rooms. did-login and the homeser
 
 **Decided (did-root-auth D13).** Each participant verifies the other's account with matrix-rust-sdk's standard verification, emoji comparison (SAS) or QR code, which cross-signs the other account's master key. There is no custom pairing protocol and no pairing secret.
 
-- Client code handles the verification events. An agent's model does not have to take a turn for each event. Confirming a verification is still a trust decision, not an event to handle automatically (`docs/features/agent-client/research.md` §9).
+- Client code handles the verification events. An agent's model does not have to take a turn for each event. Confirming a verification is still a trust decision, not an event to handle automatically ([agent-client research](../../research/agent-client.md) §9).
 - Accepting a connection (§8.1) is the application's record that both sides agreed to connect. It is not a cryptographic check and never replaces verification (§5).
 - If the other account's master key changes, the application treats the connection as unverified until the participants verify again, as standard Matrix clients do.
-- **Unverified:** that SAS or QR verification completes in each agent runtime. Neither is relied on in a runtime until tested there; the questions to test are in `docs/features/agent-client/research.md` §9.
+- **Unverified:** that SAS or QR verification completes in each agent runtime. Neither is relied on in a runtime until tested there; the questions to test are in [agent-client research](../../research/agent-client.md) §9.
 
-Applications that exchange typed control messages over a connection act on them only when all three checks of §5 pass. Design notes for control messages are in `docs/features/agent-client/research.md` §10; product message types belong to the products (§11).
+Applications that exchange typed control messages over a connection act on them only when all three checks of §5 pass. Design notes for control messages are in [agent-client research](../../research/agent-client.md) §10; product message types belong to the products (§11).
 
 ### 8.4 Names
 
@@ -174,7 +175,7 @@ Display names and avatars are presentation only, never identity or authorization
 ## 9. Privacy and retention
 
 - Message plaintext and decryption keys stay in clients. Servers hold ciphertext, metadata, and queued to-device messages.
-- **Proposed:** a configurable server retention window for message events, using Synapse's message retention policies. Seven days is a proposal, not a settled duration.
+- The bundle configures Synapse message retention. Seven days is the default render setting. O6 leaves the production duration open.
 
 **Verified (Synapse docs):**
 
@@ -183,32 +184,29 @@ Display names and avatars are presentation only, never identity or authorization
 - A remote server that receives an event stores it until its own purge job runs.
 - Purging deletes database rows but does not return disk space without database maintenance.
 
-**Unverified, to measure before any user-facing promise:** state events, to-device queues, media, push and notification tables, logs, database replicas, and backups. did-chat will document what actually remains after a purge and never promise zero server records.
+In the local P3-06 test, the purge removed an older timeline event. The last event, room state, a queued to-device message, media and its file, and a copy of the event in a pre-purge backup remained. The log retained its event ID. The fixture had no replica or populated push rows. Qualify these and the operator’s backup expiry before making a retention promise. See the [retention measurements](../../research/deployment-evidence.md).
 
 ## 10. Repository and deployment
 
 ### 10.1 Layout
 
-**Proposed:** one Rust workspace plus client packaging.
+The Rust workspace has two members. Native artifacts are built locally.
 
+```text
+core/               shared Matrix client and standalone homeserver test client
+ffi/                UniFFI interface for the core
+Package.swift       Swift package using the locally generated XCFramework and wrapper
+kotlin/             Kotlin package and consumer
+packages/native.md  native package build and consumption instructions
+scripts/            build, packaging and validation commands
+checks/             phase tests and fixtures
+deploy/             bundle, renderer, operator tools, pins and local stack
+docs/features/mvp/  specification and implementation plan
+docs/research/      research and validation evidence
+docs/handoffs/      consuming-client handoff
 ```
-crates/
-  core/           shared client core on matrix-sdk and did-root-auth's sign-in library (§4)
-  ffi/            UniFFI bindings
-  agent/          rmcp agent binary (§6)
-  wake-gateway/   Matrix push gateway to agent hosts (§7)
-hosts/            per-host wake-up adapters and setup text, e.g. the Muse hook script (§7)
-packages/npm/     npm distribution of the agent binary
-kotlin/           Gradle publishing of Kotlin bindings
-Package.swift     Swift package with the compiled XCFramework as a release binary target
-deploy/           local Matrix environment (§10.3), the did-login image, and the homeserver bundle and app-side services (§10.4)
-docs/features/    specifications, plans, and research notes
-docs/handoffs/    temporary handoffs to other repositories (§11)
-```
 
-The Swift package lives at the repository root because Swift Package Manager requires it there; it references the framework attached to each GitHub release. Swift Package Manager clones the whole repository when resolving, which is slower but acceptable.
-
-**Proposed:** the core depends on did-root-auth's sign-in library, and the deployment uses did-root-auth’s generic release image, at exact versions, or at pinned git revisions until they are published.
+Cargo uses the exact-version sign-in library from a sibling did-root-auth checkout. Use the qualified revision in `deploy/did-root-auth.rev` for release builds. See the [native package instructions](../../../packages/native.md) for the local Swift and Kotlin artifacts. Published packages and images have separate release gates.
 
 ### 10.2 Upstream components
 
@@ -219,21 +217,18 @@ The Swift package lives at the repository root because Swift Package Manager req
 | PostgreSQL | PostgreSQL licence | Shared by Synapse, MAS, and did-login with separate databases |
 | matrix-rust-sdk | Apache-2.0 | Pinned crate dependency |
 | Sygnal | Apache-2.0 | Pinned, for Apple push to the iOS app |
-| rmcp, UniFFI | Apache-2.0 / MPL-2.0 | Pinned crate dependencies |
+| UniFFI | MPL-2.0 | Native bindings |
 
-Development uses unmodified MAS. The deployment configures the upstream services. The shared client uses their published HTTP interfaces and the pinned consent-page behavior. Conveying their binary images, even unmodified, requires the applicable AGPL notices and access to Corresponding Source under §6. If this project modifies Synapse or MAS for network use, §13 additionally requires offering the modified version’s Corresponding Source to its remote users.
+Development uses unmodified MAS. The deployment configures the upstream services. The shared client uses their published HTTP interfaces and the pinned consent-page behavior. Conveying their binary images, even unmodified, requires the applicable AGPL notices and access to Corresponding Source under AGPL §6. If this project modifies Synapse or MAS for network use, AGPL §13 additionally requires offering the modified version’s Corresponding Source to its remote users.
 
-**Proposed: how upstream is pinned.** Moved from did-root-auth §14.2 (did-root-auth D17).
-- **Container images** (Synapse, MAS, PostgreSQL, Sygnal, and the did-login image): pinned in `deploy/` by version and digest, so a moved tag cannot change what runs.
-- **Rust crates:** exact versions with `Cargo.lock` committed. **npm packages:** exact versions with `package-lock.json` committed.
-- **Configuration** (`homeserver.yaml`, MAS config) lives in `deploy/` and uses only settings upstream supports. It is not a modification.
-- **Upgrades:** each one is a pull request that bumps one pin and passes CI. MAS upgrades rerun the consent, callback, refresh, logout and reset probes.
+**Pins and release inputs.**
 
-**Upstream images.** D5 selects the patched MAS production image until an upstream release qualifies. Pinning alone does not protect against upstream risk. Images can be deleted from a registry, repositories can move or disappear, and licences can change for later versions, as Synapse's did from Apache-2.0 to AGPL-3.0 in 2023. The project therefore keeps mirrors:
+- `deploy/images.json` records versions and upstream digests for Synapse, stock MAS, PostgreSQL, nginx and Sygnal. It also records the matching Synapse and MAS source revisions, checksums and build materials.
+- Build did-login from the separate source pin in `deploy/did-root-auth.rev`. The mirrored release requires its own published image digest. Local image builds and source packaging are described in the [operator walkthrough](../../../deploy/README.md).
+- The Rust workspace fixes crate versions in its manifests and `Cargo.lock`. The bundle renders Synapse and MAS settings from `deploy/`.
+- Review each pin change and run the corresponding CI checks. On MAS upgrades rerun the consent, callback, refresh, logout and reset probes.
 
-- **Images:** each pinned image is copied into the project's own container registry, and deployments pull from there.
-- **Source:** the Synapse and MAS source is mirrored at each pinned version, with no changes, in the project's Matrix mirror (D2). Upstream keeps Synapse and MAS in separate repositories, so the mirror may be two repositories.
-- **Libraries:** crates.io does not delete published versions, so the lock file is enough for them.
+**Release mirror.** Copy each qualified image to the project registry and preserve the matching Synapse and MAS source. P3-10 verifies the release manifest and access to the matching materials. Local packaging has been exercised. Mirror publication and verification remain open in P3.
 
 | | Mirror | Fork |
 |---|---|---|
@@ -241,29 +236,31 @@ Development uses unmodified MAS. The deployment configures the upstream services
 | Protects against | Removed images or repositories; a licence change in later versions, since the last acceptable version is kept | The same, plus an upstream that refuses a change we need or stops maintaining the project |
 | Ongoing cost | Copy each newly pinned version | Merge every upstream release, security fixes included, and resolve conflicts with our changes |
 | Upgrades | Upstream releases as published | Delayed until our changes are carried forward |
-| AGPL | Conveyed binary images require notices and access to matching Corresponding Source (§6), even unmodified | The same distribution duties; modified network versions also offer Corresponding Source to remote users (§13) |
+| AGPL | Conveyed binary images require notices and access to matching Corresponding Source (AGPL §6), even unmodified | The same distribution duties; modified network versions also offer Corresponding Source to remote users (AGPL §13) |
 | Licence of what we hold | Released versions keep their licence permanently | The same; our changes take the upstream licence |
 
-For each shipped Synapse/MAS image digest, keep a release manifest identifying its exact source revision, matching Corresponding Source and build materials required by the licence, retained notices, and the source location made available to image recipients. Verify this in packaging before distribution (plan P3-10). Merely preserving a source repository without making the required source access available to recipients is insufficient. See the [MAS AGPL licence](https://github.com/element-hq/matrix-authentication-service/blob/v1.28.0/LICENSE), §§6 and 13.
+For each shipped Synapse/MAS image digest, keep a release manifest identifying its exact source revision, matching Corresponding Source and build materials required by the licence, retained notices, and the source location made available to image recipients. Verify this in packaging before distribution (plan P3-10). Merely preserving a source repository without making the required source access available to recipients is insufficient. See the [MAS AGPL licence](https://github.com/element-hq/matrix-authentication-service/blob/v1.28.0/LICENSE), AGPL §6 and AGPL §13.
 
-Keep Synapse and the MAS upstream base unmodified in the mirror. Build the production MAS image from the signerset patch branch under sign-in integration §4.3. Offer remote users of modified MAS access to its matching Corresponding Source under AGPL §13.
+Keep Synapse and the MAS upstream base unmodified in the mirror. Build the production MAS image from the project’s MAS patch branch under §13.3. Offer remote users of modified MAS access to its matching Corresponding Source under AGPL §13.
 
 ### 10.3 Local environment
 
-`deploy/local` starts Synapse, MAS, PostgreSQL and the generic did-login release on an isolated network. Synapse uses the `C` database locale. A second instance supports federation and audience checks. MAS is the only relying party registered with did-login. The provider holds its own operator and signing credentials. See the sign-in integration spec §8.
+`deploy/local` starts Synapse, MAS, PostgreSQL and the generic did-login release on an isolated network. Synapse uses the `C` database locale. A second instance supports federation and audience checks. MAS is the only relying party registered with did-login. The provider holds its own operator and signing credentials. See §13.7.
 
 ### 10.4 Production hosting
 
-**Proposed.** Production runs in two groups:
+The operator walkthrough and staging installation use the homeserver bundle. App push is operated separately. The MAS production gates in §13.3 apply before launch.
 
 | Group | Components | Who runs it |
 |---|---|---|
 | Homeserver bundle | Synapse, MAS, did-login, PostgreSQL, and a reverse proxy for TLS | Each participating homeserver operator |
-| App-side services | Sygnal and the wake gateway | The publisher of an app or agent integration. Sygnal holds that app's Apple push credentials, and clients register pushers pointing at these services, so every homeserver sends that app's pushes to them. Homeserver operators do not run them unless they publish their own app. |
+| App push | Sygnal | The app publisher holds the push credentials and runs the gateway. Clients register pushers pointing to it. Physical-device delivery is a separate app check. |
 
 The provider holds its own signing keys, subject secret, operator credential and upstream client registration. It holds no MAS or Synapse admin credential.
 
-**Homeserver bundle: containers on any Linux VM.** The bundle is the same set of containers as `deploy/local` (§10.3), with production settings, run with Docker Compose. Any cloud or provider works (GCP, Azure, Hetzner, DigitalOcean, or on premises). An operator needs a domain, a VM, and one command, and one definition then covers development, CI, and production, with the pins and mirrors in §10.2 applying everywhere. Federation is delegated to port 443 through `/.well-known/matrix/server`, so no extra port is opened.
+**Homeserver bundle.** Each operator runs the containers on its own Linux host using Docker Compose. The walkthrough covers DNS, TLS, private settings, provider initialization and external validation. Federation delegates to port 443 through `/.well-known/matrix/server`.
+
+The bundle gives the did-login database role a 24-connection ceiling on its default 100-connection PostgreSQL cluster. Keep capacity for MAS, Synapse and administration. For the direct evaluation profile allow eight signup handlers per provider process and four simultaneous policy decisions across the database. Choose the role budgets and replica count together so that login can still open connections while signup is busy. Verify the role limit after an upgrade or restore. The [operator inventory](../../../deploy/secrets.md) defines ownership, copies, rotation and service checks.
 
 The [operator walkthrough](../../../deploy/README.md) covers per-member provisioning from a domain and certificate, private provider initialization, issuer-admitted staging accounts, certificate renewal and release upgrades that reuse the member’s private settings and persistent data. The member’s private settings include durable render policy for trusted proxies, ingress limits, federation members, message retention, purge interval and the backend subnet. Re-rendering reuses this policy. On the first upgrade from an older bundle, the renderer recovers the installed policy and verifies it before replacing service settings. The five homeserver services use Docker’s `unless-stopped` policy to recover when the daemon starts after a reboot. Before building the standalone client, operators can check public TLS, discovery, published signing keys and admin-route isolation without consuming invitations. Staging uses stock MAS and keeps issuer admission enabled. Every member uses `org.oma3.chat.did_login` for discovery. Operator acceptance uses a standalone client against the public names and public CA roots to check two signups, encrypted delivery and effective backchannel logout. The client can run on an external workstation with the release-matched code and two short-lived invitations streamed from the homeserver. Each member operates its own ingress. OMA3 hosts no infrastructure. The first milestone is one homeserver with an empty federation allowlist. Apps must be able to sign in and exchange messages there. The bundle's TLS proxy enforces independent per-address rates and immediate burst allowances for did-login (10 requests/s plus 30 burst), MAS (20/s plus 60), and Matrix (50/s plus 100). MAS’s server-side OIDC requests to did-login and did-login’s signed logout deliveries to MAS must remain available when client budgets are exhausted. nginx identifies these calls by transport peer, destination, method and route. Public callers of the same routes remain limited. It returns 429 on excess. Operators can tune or disable each budget. These starting values require workload qualification.
 
@@ -271,17 +268,9 @@ nginx derives the address from the connecting peer by default. Only explicitly c
 
 Before admitting another member, give federation and server-key traffic a budget independent of app traffic and qualify it with two homeservers. One peer address can represent many users.
 
-- **PostgreSQL:** a container, or a managed service for backups (Cloud SQL or Azure Database for PostgreSQL). Synapse needs its database created with the `C` locale.
-- **Media:** a persistent local volume, included in backups.
-- **Size:** set from measured workloads in the plan. An allowlisted federation (below) with few users is expected to fit a small VM.
-- **Alternative:** Element's ESS Community Helm chart deploys Synapse, MAS, and PostgreSQL on single-node k3s, for 1 to 100 users. Element then keeps Synapse and MAS versions and configuration in step, but operators need Kubernetes and did-login must be added beside the chart. Worth a short trial before production; Compose stays the default.
-
-**Not used for the homeserver:**
-- **Vercel:** serverless functions cannot run Synapse, which is a long-running process holding sync requests open.
-- **Supabase:** Synapse needs a `C`-locale database and has trouble with transaction-mode connection pooling. Neither has been confirmed on Supabase.
-- **Render or Railway:** they can run the containers, but the production deployment would then differ from what other operators run, leaving two deployment paths to maintain. Render's persistent disks also prevent zero-downtime deploys.
-
-**App-side services: any container host.** Sygnal and the wake gateway are stateless HTTP services, so a platform host such as Render suits them.
+- **PostgreSQL.** The bundled database uses the `C` locale for Synapse. Include databases, private settings and persistent media in the operator’s backup and restore procedure.
+- **Capacity.** Size the database and VM for measured workloads. The first milestone exercises one homeserver.
+- **App push.** The separate Sygnal Compose configuration supports the publisher’s push gateway. The proposed agent wake gateway remains research (§7).
 
 **Federation.** **Decided** (moved from did-root-auth on 2026-11-21, did-root-auth D16): federation is limited to consortium members with Synapse's `federation_domain_whitelist`. Arbitrary public federation is not a launch promise. Each member's did-login binds signatures to itself (did-root-auth §5), so federation needs nothing more from sign-in.
 
@@ -293,29 +282,218 @@ Before admitting another member, give federation and server-key traffic a budget
 |---|---|---|
 | `did-root-auth` | Provide the generic provider release image and native sign-in library. | Upstream sign-in and enrollment |
 | Matrix mirror | Mirror the pinned upstream releases and supply the qualified MAS build under §10.2 and D5. | The homeserver bundle |
-| This repository | Build the sign-in integration and the local Matrix environment (`docs/features/sign-in-integration/`). | Sign-in, and everything after it |
-| `native app` | Apply `docs/handoffs/native-app.md` to the iOS specification, then delete that file. It covers the superseded key binding (did-root-auth D6), separate accounts (did-root-auth D2, D3), connections and standard verification (did-root-auth D12, D13, §8), adding a device (did-root-auth §7.4), token renewal in the app and its extension (§4.3), background signing (did-root-auth §7.3), and signing up with an admission token (did-root-auth D15, §7.2). | Client alignment |
+| This repository | Build the sign-in integration and the local Matrix environment (§13). | Sign-in, and everything after it |
+| `native app` | Apply `docs/handoffs/native-app.md` to the iOS specification, then delete that file. It covers the superseded key binding (did-root-auth D6), separate accounts (did-root-auth D2, D3), connections and standard verification (did-root-auth D12, D13, §8), adding a device (did-root-auth §7.4), token renewal in the app and its extension (§4.3), background signing (did-root-auth §7.3), and signup under the deployment’s admission policy (§14, did-root-auth §7.2). | Client alignment |
 | `native app` | Consume the shared core's Swift package and implement the Secure Enclave signer (§4.1, did-root-auth §9.1). | iOS messaging |
-| This repository | Write the agent client's spec and plan in `docs/features/agent-client/`, from its research notes. | Agent client |
-| the consuming application | Define application setup-synchronization message types on the control-message convention (`docs/features/agent-client/research.md` §10), using the existing maintainer-plugin schema. | Setup after connecting |
-| Muse, Dots, Grok environments | Prove each wake-up mechanism (`docs/features/agent-client/research.md` §7). | Agent wake-up |
+| This repository | Decide which agent-client research proposals to adopt before scheduling implementation. | Future agent client |
+| the consuming application | Define application setup-synchronization message types on the control-message convention ([agent-client research](../../research/agent-client.md) §10). | Setup after connecting |
+| Agent host integrations | Prove the applicable wake mechanism in its runtime ([agent-client research](../../research/agent-client.md) §7). | Future agent wake-up |
 
 ## 12. Open decisions
 
-These are did-chat's own open decisions (D1). O6, O8, and O9 kept the numbers they had in did-root-auth §17, where they were first recorded. O5 and O7, which also moved from there, are in the sign-in integration spec (§10 there), with O16 and O17. New open decisions continue from O18.
+O5–O9 retain their original numbers from did-root-auth. D6 closes O2 and D4 closes O17.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| O6 | Seven-day retention. | Keep as a configurable default until purge behavior is measured. |
-| O8 | The server name of the first production homeserver (§10.4). It is permanent and part of every user ID. | A domain not tied to Wivity, if the instance may move to OMA3. |
-| O9 | Which standard verification method the iOS app and agents use between an owner and an agent (did-root-auth D13). | QR code shown by the agent and scanned by the owner first; test both in each runtime (`docs/features/agent-client/research.md` §9). |
-| O18 | How does logout or disablement propagate from the authenticator through the broker to MAS, and what happens if delivery is lost? | Open. Use manual MAS lock for emergency response in staging. Define propagation and session correlation on both links, test delivered and lost logout with retained cookies/tokens in active use, and measure the residual bound. H3 and I1-19/I1-23 remain production gates. |
+| O5 | Assertion grant at MAS | Optional enhancement independent of the production gates (§13.3). |
+| O6 | Production retention window | Start with the configurable seven-day default and qualify operator backup, replica and push retention (§9). |
+| O7 | Enable operator approval at a deployment? | Use upstream OIDC if selected. I2 verifies that a pending provider account gets no Matrix access. The staging walkthrough uses issuer invitations. |
+| O8 | The server name of the first production homeserver (§10.4). It is permanent and part of every user ID. | Use a domain controlled by the long-term homeserver operator. |
+| O9 | Which standard verification method the iOS app and agents use between an owner and an agent (did-root-auth D13). | QR code shown by the agent and scanned by the owner first; test both in each runtime ([agent-client research](../../research/agent-client.md) §9). |
+| O16 | Production session deadline and effective revocation bound | Select the interval and accept the measured worst case, including cache delay, on the qualified build (§13.3, I1-23). |
+| O18 | How quickly does emergency disablement end existing sessions? | Measure direct backchannel logout and emergency MAS lock separately with retained credentials (H3-02). |
+| O19 | Retain the admin-API personal-session design as a break-glass option? | Decision deferred. Preserve the full design in §13.2. Enabling or implementing it requires a separate decision and fresh qualification. |
+
+## 13. Matrix sign-in
+
+In SIWK terms, MAS is the service, did-login the provider, and the shared client core the agent. The bundle uses the generic did-login release image with its own private state, database and operator credentials, admission public keys and TLS trust for back-channel logout.
+
+**Verified (MAS v1.28.0):** MAS's token endpoint handles only `authorization_code`, `refresh_token`, `client_credentials`, and the device-code grant. `jwt-bearer` exists as a type name but is not handled. MAS has no plug-in mechanism for new grants; its Open Policy Agent policies can only allow or deny.
+
+### 13.1 Preferred: MAS upstream login through did-login
+
+The bundle configures did-login as MAS’s only upstream OpenID Connect provider, as specified by did-root-auth D18. MAS uses did-login’s authorization-code flow (did-root-auth §7.12, flow 2). MAS does not handle the JWT-bearer grant (above), so did-login's device token request (flow 1) is not used with Matrix. O5 considers a standard grant for later.
+
+The approved upstream token authentication method is HTTP Basic over TLS. Stock MAS 1.28 addresses client assertions to the token endpoint and omits the client ID form parameter. The pinned provider validates issuer-audience assertions. The static native app uses PKCE and has no client secret.
+
+The operator registers MAS with did-login as a service for the authorization-code flow, and configures MAS with did-login as its upstream provider and no password login (§13.7). The shared client core (§4) then signs in without a browser.
+
+1. The device already has a did-login account (did-root-auth §7.2), and knows its `account_id`.
+2. The core starts a standard Matrix OAuth 2.0 login with MAS: authorization code with PKCE, with the scopes `urn:matrix:client:api:*` and `urn:matrix:client:device:<device ID>`, using its own registered native client at MAS. Its static registration uses the HTTPS callback in §13.6 with fragment response mode (SIWK §3.6.1.1). The core establishes the response mode with the request; Matrix requires fragment mode for an HTTPS redirect URI. Native callback query mode and HTTPS fragment mode are tested separately. It follows MAS's redirects itself, with its own HTTP client, only to `https` URLs, keeping the cookies MAS sets for the duration of this sign-in (SIWK §3.6.1).
+3. MAS redirects to did-login. The core completes did-login's authorization request by signing it, through the sign-in library (did-root-auth §7.12 and did-root-auth §9), after checking that the response names did-login as `issuer` and MAS as `client_id` (§13.6), and follows `redirect_to` back to MAS.
+4. MAS redeems did-login's code, finds the MAS user linked to the account's `sub` or creates one, presents its downstream consent form, then redirects to the core's callback with MAS's own code. The client core approves only its own pending login, binding MAS's grant identifier, native client, callback, scopes, state, PKCE and per-attempt cookies as specified in I1-12. Any unexpected page or transaction ends the attempt. The core recognizes the callback under SIWK §3.6.1.1: query mode preserves its registered query parameters; fragment mode matches everything before the fragment exactly. It rejects unexpected modes, duplicate or ambiguous parameters, and wrong `state`, reads MAS’s code from the expected query or fragment without requesting the callback, exchanges the code at MAS for Matrix tokens, and hands the session to matrix-rust-sdk.
+
+The core derives its stable device ID from the enrolled signing DID and reuses its local encryption store (§13.4). did-login issues no refresh token. MAS issues its own access and refresh tokens, and the core uses standard Matrix OAuth refresh for ordinary renewal (D3). A new session or reauthentication uses the DID sign-in flow.
+
+When a device is removed or an account locked at did-login (did-root-auth §7.5, §7.9), did-login stops issuing tokens for it at once and sends MAS a back-channel logout, and MAS must end the matching sessions. I1 tests the behavior, including refresh tokens and Synapse’s introspection cache. Existing MAS credentials keep working until the server invalidates them or their enforceable lifetime ends.
+
+**Revocation requirement (D3, did-root-auth D21).** A lost logout is bounded only by server-enforced session expiry or reauthentication that requires fresh DID proof. A client discarding refresh tokens or cookies creates no security bound: a compromised client can retain and use them. I1 must measure a finite bound while logout delivery to MAS is blocked and the client actively uses retained refresh tokens and MAS cookies, including attempts to create fresh sessions. An inactivity timeout alone is insufficient. Record the effective maximum and its settings (§13.7); if no finite bound is supported, block production under D5.
+
+A pending account in `approval` mode (did-root-auth §7.2) gets no did-login token, so it never reaches MAS. On this path approval mode needs nothing from MAS (O7).
+
+The direct integration gives did-login no MAS or Synapse admin credential. MAS owns its users, devices and sessions.
+
+**Qualification on the pinned servers.** The [I1 fixture](../../research/i1-stock-mas.md) isolates MAS behavior. [I2](../../research/i2-evidence.md) exercises signed login with real did-login, and [P1](../../research/client-evidence.md) exercises the SDK.
+
+- MAS redirected directly to its sole upstream, skipped localpart confirmation and displayed downstream consent. The core approved the grant it started. Discarding the MAS cookies before the upstream callback interrupted login (HTTP 400).
+- The registered private-use and loopback fixtures received query responses. An early real-provider query flow included a trailing empty fragment that the strict parser rejected. The core uses the registered HTTPS fragment callback. It restored the OAuth session in the SDK and synced.
+- Two enrollments with the same upstream subject reached one MAS user on distinct devices. Signing in again on an existing device preserved its ID and encryption keys but created another OAuth session. Ordinary refresh rotated the credentials within one session.
+- MAS accepted RS256 and ES256 when each was configured independently and rejected invalid upstream tokens. Duplicate display names worked. A conflicting localpart yielded no grant.
+- Delivered logout for one `sid` denied that device’s refresh and cookie reauthorization and removed it from the other device’s listing. The second device continued working. Subject-wide logout ended both sessions. The observed denial time is a fixture measurement.
+- Stock MAS failed I1-19 and I1-23. A second reset approval could reuse an authenticated session. With logout withheld, active refresh and cookie reauthorization continued beyond the original access token’s lifetime. The production build must pass both gates under §13.3.
+
+### 13.2 Documented fallback, not implemented: admin-API personal sessions
+
+O19 defers the decision on retaining this break-glass option. It would replace the whole upstream OIDC integration with personal sessions and give the integration both MAS and Synapse administrator credentials. A compromise could affect every account. The bundle has no switch for it.
+
+**Verified (MAS v1.28.0):** the MAS admin API can create users (`users/add`), lock and unlock them, and manage personal sessions. A personal session belongs to an actor user, carries a scope that may include a Matrix device (`urn:matrix:client:device:<id>`), and on creation MAS provisions that device on the homeserver. A session's token can be regenerated with a new expiry, which revokes the previous token, and the session can be revoked.
+
+If selected, the integration would use the client-credentials grant with `urn:mas:admin` to manage personal sessions. The table maps did-root-auth’s integration interface (did-root-auth §7.1) to the required Matrix operations.
+
+| Interface operation | Matrix integration |
+|---|---|
+| Check a username, create an account, find an account by username | MAS admin user lookup and `users/add` |
+| Create a session for a new device | A personal session scoped to `urn:matrix:client:api:*` plus that dID's device; MAS provisions the device on the homeserver |
+| Find a device's session | List the user's personal sessions by device scope |
+| Regenerate a session's token | Regenerate the personal session's token with the configured expiry, which revokes the previous token |
+| Revoke a session and remove its device | Revoke the personal session, and delete the Matrix device if Synapse does not |
+| Lock, unlock, deactivate, report state | MAS lock, unlock, and deactivate |
+| Discovery | Publish the selected profile at the trusted `/.well-known/matrix/client` location. The current bundle advertises only the OIDC mode in §13.6. |
+| Integration operation | Require a fresh enrolled-key signature for each cross-signing reset and request a short replacement allowance from Synapse |
+
+This needs no fork of MAS or Synapse.
+
+The candidate accepts localparts of 1–200 lowercase ASCII letters, digits and `.=-_/+`, with no leading underscore. Keep a durable record of each operation and reconcile interrupted account and session changes (did-root-auth §7.11).
+
+O19 remains open. Adopting this option would carry the following costs.
+
+- The integration would hold a MAS admin credential that can mint tokens for any user. The operator would need to keep this privileged component small, isolate it and audit it. The current homeserver gives did-login no Matrix admin credential (§10.4). The provider’s own administrative boundary is described in did-root-auth §14.4.
+- Sessions appear in MAS as personal sessions, not OAuth sessions, and have no refresh tokens. A fresh signature replaces refresh.
+- Personal sessions are designed for administrator-issued tokens. Using them for routine client sign-in would require the requalification below.
+
+**Requalification if selected.** Use the [personal-session measurements](../../research/i1-evidence.md) and [integration conformance evidence](../../research/i2-evidence.md) as the baseline. Verify ordinary Matrix calls, device-scoped send deduplication, key continuity across regeneration, username and session lookup after lost responses, and explicit device deletion. Measure expiry and cached access with a retained personal token. The measured MAS lock still permitted regeneration, so operator-approval mode would require a separate proof before use. This design also needs its own signed reset and crash-reconciliation checks. The production path and gates in D5 apply unless a new decision selects this complete alternative.
+
+### 13.3 Production MAS fork and upstream path
+
+**Decided (2026-11-30).** The planned production build carries both controls in the project’s fork of MAS. Development uses the pinned stock release while the fork awaits implementation and qualification. If a qualifying upstream release is available before launch, ship that release directly.
+
+Propose two independent, opt-in MAS settings upstream. Open an issue with Element describing both security requirements before developing a patch and submitting a pull request.
+
+- **Fresh authentication for cross-signing reset (I1-19).** Require a new authentication with the upstream provider for each reset approval and bind it to that one approval. An operator can protect this sensitive action at the cost of an extra sign-in when a user resets their encryption identity.
+- **Maximum time since upstream authentication (I1-23).** Let the operator set an absolute deadline measured from the last fresh upstream authentication. Both token refresh and authorization through a MAS browser cookie must respect that deadline, even during continuous use. This bounds access if MAS misses a logout. A shorter deadline means more frequent sign-ins and can pause background sync until the user authenticates again.
+
+Both settings should default to disabled on fresh installations and upgrades. Operators who keep the defaults need take no action. Their users keep the existing sign-in, refresh and reset behavior, with no extra prompts. did-chat’s production profile requires both settings enabled and both I1 gates to pass.
+
+An optional standard assertion grant (RFC 7523 or RFC 8693, following settled ID-JAG work) could simplify sign-in. The two security requirements apply independently of the grant used. Account for the contributor license agreement, security-release rebases and distribution of corresponding modified source under the AGPL. Keep the fork’s main branch aligned with unmodified upstream and carry the changes on a patch branch. A fork release identifies the upstream base, exact patched revision, versioned image digest, matching Corresponding Source and passing qualification results (plan P3). Carry the patch forward and requalify each upstream release, prioritizing security releases. Switch to the mirrored upstream image once a released build passes the same production gates and upgrade checks.
+
+**Fresh proof.** For upstream OIDC, MAS requests active authentication (for example, `max_age=0`), validates the ID token and its `auth_time`, and ties the authentication response to the initiating transaction. Each reset consumes its own approval once. Verify with did-root-auth that a new authorization requires the enrolled key to sign after the request starts and that the signed result reports that authentication time. For installations using MAS password login, propose equivalent enforcement using a fresh local authentication. did-chat uses did-login as its only upstream.
+
+**Session deadline.** All access derived from the same authentication inherits its deadline, including browser sessions, OAuth refresh, and MAS legacy Matrix login via `m.login.sso` and `m.login.token`. Cap access-token validity at that deadline. Include any final Synapse introspection-cache delay in the measured upper bound. On enablement, evaluate existing sessions against their original authentication time. An expired session or one without reliable authentication time needs fresh proof before it can grant further access. Measure outstanding credentials during this transition. Before release the operator must select the production interval and accept the measured worst-case time from removal to denial. The fixture’s access-token TTL sets neither value.
+
+### 13.4 Matrix around sign-in
+
+| Item | Scope | Created by | Purpose |
+|---|---|---|---|
+| Access token | One device session | MAS after upstream sign-in | Bearer credential for the Matrix client APIs, renewed at MAS. |
+| Matrix device keys (Ed25519 + Curve25519) | One device | The Matrix SDK, after first sign-in | Standard Matrix encryption identity of the device. |
+| Matrix cross-signing keys (master, self-signing, user-signing) | Account | The Matrix SDK, after first sign-in | Standard Matrix account identity and device trust. |
+| Room keys | Per room, per sender device | The Matrix SDK | Standard Megolm message encryption. |
+
+**Device lifecycle.**
+
+- Each dID maps to exactly one Matrix device ID for as long as it is enrolled, so a device keeps its encryption store across token renewals. With §13.1 the client requests its stable device ID on each sign-in. P1 exercises renewal against the same encryption store.
+- After signup, the client continues with standard Matrix: upload device keys, then set up cross-signing. **Verified (Synapse):** first-time cross-signing upload needs no further authentication (MSC3967), including with MAS.
+- With §13.1, a client uses standard MAS refresh (D3), coordinating rotated access/refresh credentials across processes (§4.3). Adding or replacing a signing key leaves the permanent original-DID account ID, its subjects and its Matrix user unchanged. A replacement device still gets its own Matrix device and verification.
+- After a device is added (did-root-auth §7.4), standard Matrix verification cross-signs it.
+- When MAS receives logout for a removed enrollment, its Matrix device disappears in the pinned stack (§13.1). Key removal at did-login alone does not revoke cached Matrix access or erase previously received room keys.
+- An active enrollment authorizes adding a key under did-root-auth §7.4. A MAS browser session grants no did-login enrollment authority. Reading old messages on another device requires the corresponding Matrix room keys (§14.1).
+
+### 13.5 Approving a cross-signing reset
+
+**Verified (Synapse):** with MAS enabled, replacing existing cross-signing keys requires the auth service to first mark the master key as replaceable. Synapse otherwise answers with an approval URL on MAS's account pages. MAS reaches this through Synapse's admin endpoint `_allow_cross_signing_replacement_without_uia`.
+
+Stock MAS has no reset approval meeting I1-19. Initial cross-signing setup stays available. The core returns a typed reset-unavailable error before any replacement request. The owner GraphQL route needs `undocumented_oauth2_access` and accepts repeat approvals without fresh proof. Only the isolated I1 fixture enables it.
+
+The production core requires a supported headless route on MAS that binds fresh owner authentication to one reset (§13.3). Agree the interface with Element before implementing the client. The stock development core continues to return `ResetUnavailable`. First-time setup uses the existing Matrix flow.
+
+### 13.6 Discovery
+
+The core reads the D6 discovery setting from the trusted homeserver’s standard `/.well-known/matrix/client` file:
+
+```json
+{
+  "m.homeserver": { "base_url": "https://matrix.example.org" },
+  "org.oma3.chat.did_login": {
+    "base_url": "https://login.example.org",
+    "mode": "oidc",
+    "client_id": "<MAS's client ID at did-login>"
+  }
+}
+```
+
+`mode` must be `oidc`; `client_id` is MAS’s registration at did-login. The static public native client at MAS is `01J00000000000000000000003` with HTTPS fragment callback `<MAS issuer origin>/native/callback`. The `audience` a client signs, and the rule that no link or remote server replaces a homeserver the user already trusts, are in did-root-auth §7.10. With §13.1, the client also signs an authorization request only when MAS's redirect lands on the authorization endpoint named in this did-login's discovery document, and the response names that did-login as `issuer` and this `client_id` (SIWK §3.6.1, did-root-auth §9).
+
+### 13.7 Synapse and MAS configuration
+
+- Synapse delegates authentication to MAS (standard MAS setup). Synapse's own password login and registration stay disabled.
+- The operator registers MAS as did-login’s only service, for the authorization-code flow, with `client_secret_basic` over TLS, MAS's callback `https://<mas>/upstream/callback/<provider id>` as the redirect URI, MAS's `https://<mas>/upstream/backchannel-logout/<provider id>` as the logout URI, and the `pairwise` subject type, whose sector is MAS’s host (did-root-auth §7.12). The deployment's setting that requires a logout URI at registration is on (did-root-auth §17.1, issue 11). did-login needs no integration and holds no MAS or Synapse administrator credential on the OIDC profile.
+- **Decided (did-root-auth D22, D24).** MAS's public host never changes, and MAS's subject type at did-login stays `pairwise`. Pairwise subjects depend on the account and the sector, which is MAS's host, and did-login refuses any registration change that would alter the sector. Re-registering MAS with did-login on the same host therefore keeps every `sub`. A new host would give every account a new `sub`, MAS would create a new Matrix user for each, and Matrix never reuses user IDs. Moving a homeserver to another did-login deployment changes every `iss` and `sub` the same way. Existing users would then need a MAS administrator to link them to their new upstream identities, the service's own recovery (SIWK §5.3; **Unverified** that MAS's admin API can add such links).
+- D3 requires a measured, server-enforced maximum duration of Matrix access after key removal when MAS cannot receive logout, including retained refresh tokens/cookies and active use (§13.1). I1-23 tests the selected settings and remains open. If the pinned MAS offers only access-token TTL and inactivity limits, those do not satisfy this requirement; keep production blocked under D5.
+- MAS has did-login as its only upstream provider (`upstream_oauth2`): `token_endpoint_auth_method: client_secret_basic`, PKCE, discovery from did-login's issuer, `id_token_signed_response_alg` matching did-login's registration of MAS, the subject from `sub` (MAS's default), the D4 localpart mapping, with `claims_imports.skip_confirmation` and `claims_imports.localpart.on_conflict: fail`, and `on_backchannel_logout: logout_all`. MAS password login and registration are disabled, so MAS sends every sign-in to did-login at once. Together these are what SIWK requires of a service that supports unattended sign-in (SIWK §2.10.1). See the pinned I1 and I2 results.
+- Synapse never reuses a user ID, so an abandoned signup's username stays unavailable (did-root-auth §7.11).
+- Each homeserver runs its own Synapse, MAS, and did-login, and a dID is enrolled per homeserver (did-root-auth §5). Members' users meet in rooms through ordinary Matrix federation, limited by the allowlist (§10.4).
+- Trust settings for clients, and encrypted rooms, are in §5.
+
+### 13.8 Acceptance criteria
+
+The plan cites these Matrix acceptance criteria as AC-1 through AC-10. They originated in did-root-auth §16.
+
+1. The local Matrix environment (§10.3) starts Synapse, MAS, PostgreSQL, and did-login reproducibly from a clean checkout with the upstream OIDC configuration in §13.7.
+2. **Feasibility gate.** I1 uses an isolated upstream OIDC fixture and I2 uses real did-login. In each, sign a new and a returning user in to MAS headlessly, approve only the client’s own bound consent request, and use the resulting tokens for standard Matrix calls. Verify device continuity and delivered removal on the pinned stack. Production also requires the finite lost-logout bound and headless reset with fresh proof (§13.3, I1-19, I1-23).
+3. The stock did-login binary has no Matrix admin integration or credential.
+4. Signing in again, or renewing a token, keeps the Matrix device ID and the device's encryption identity.
+5. Delivered logout ends the removed enrollment’s Matrix sessions. I1-23 and I2-18 require a finite bound when delivery fails, including retained refresh tokens and cookies under active use.
+6. Two clients built on the shared client core exchange encrypted messages and complete standard Matrix verification with each other, with the trust settings of §5 enforced.
+7. A signature for one homeserver's did-login is rejected at another.
+8. A second device of the same account signs in to the same Matrix user.
+9. With the OIDC profile, re-registering MAS with did-login on the same host, or reapplying the bundle's configuration, leaves every account's `sub` and Matrix user unchanged; a registration change that would move MAS to another host is refused (§13.7).
+10. With the OIDC profile, the core signs in to MAS with its own callback read and never requested, and with no request to a non-`https` URL (§13.1).
+
+## 14. Signup and account continuity
+
+D7 selects one sign-in path for people and agents. Eligibility is checked at initial signup. Returning accounts use their existing enrollments even when the decision service is unavailable. The [staging evidence](../../research/deployment-evidence.md) covers issuer invitations. Decision-based signup and isolation have [local fixture evidence](plan.md#direct-profile-evidence-2026-12-04).
+
+### 14.1 Accounts, enrollment and clients
+
+In evaluation mode, an agent signs up with its key once the operator’s admission policy accepts its public DID. The setup client signs each signup attempt afresh and sends no admission evidence. It retries the three matching SIWK admission answers (403 `signup_closed`, 503 `upstream_unavailable`, 409 `operation_in_progress`) for up to 15 minutes using bounded backoff, jitter and the provider’s Retry-After. A caller can cancel pending setup while it waits for admission or completes Matrix sign-in. If did-login has already created the account, the same key can resume through ordinary authentication. The client only approves the MAS grant it initiated, on the existing trusted direct discovery route.
+
+Rust, Swift and Kotlin callers can branch on a sign-in error kind. Transport failures, HTTP 429, HTTP 5xx and explicit OAuth outages return `TemporarilyUnavailable`. A signed signup that receives 503 with the SIWK code `upstream_unavailable` is the sole 503 exception and returns `RefusedForNow`. Discovery, authorization and every other signed operation return `TemporarilyUnavailable` for the same 503. The other temporary refusals are a signed signup’s 403 `signup_closed` and a busy SIWK operation’s 409 `operation_in_progress`.
+
+`Refused` identifies a provider or OAuth refusal of the supplied proof, account or grant, including a removed key. The device signer can report `SignerUnavailable` for a locked key, `SignerCancelled` for a cancelled biometric prompt, or `SignerFailed` for another local callback failure. A bad signer configuration, malformed public key or locally invalid signature returns `Misconfigured`, as do trust and protocol configuration errors. `RandomUnavailable` identifies an OS randomness failure and `LocalStorage` a client store failure. Include the HTTP status, Retry-After and protocol code when available. Cancelling the whole signup, reaching its deadline and encountering unexpected consent each have their own native error.
+
+Only the initial admission loop retries automatically. An ordinary provider outage returns immediately to the caller, including an HTML 503 during signup. To try again, the caller discovers a fresh login handle with the same signer and store. A caller can honor Retry-After without keeping an expired handle or creating another key. The [native binding contract](../../../packages/native.md#sign-in-errors) gives the fields and types.
+
+**Personal client contract, deferred.** The app generates one signup key per personal account. After authenticating to the operator’s admission service, register its public DID with proof of possession. Only a registered key belonging to an enabled person may create that account. The signup key signs the registration and authorizes a target-bound enrollment for a separate device key. The core will need an account-management signer that finishes signup without starting Matrix, plus enrollment and removal calls and a per-device signer for everyday login. Keep both separate from the SDK’s Matrix device keys. On a second phone, the account signer authorizes its fresh device key without depending on the original phone or a new signup decision.
+
+Under this deferred contract, the iOS app places the account key and Matrix cross-signing secrets in the personal account’s synchronizable Keychain items. Each SIWK device key stays in that device’s Secure Enclave. Other clients own their storage decisions. Restricting management to the account key is an app convention: did-login gives every active enrollment equal rights, including removal of the original signup key. Removal ends that key’s authority. Root delegation remains future work.
+
+Bind the homeserver, account and verified full Matrix user ID to the local account record. On first setup establish the association from the initiating key transaction and verified Matrix response. Compare `whoami` with the trusted local association before reopening a store or importing secrets on another device. Reject mismatches, cancelled or superseded transactions. Scope synced items to the account and homeserver.
+
+The future core/native bindings export the three cross-signing secrets for secure storage and import the matching bundle on the new device after login and before first sync. Verify the existing public identity and the new device. Keep server-side key backup and secret storage disabled. Cross-signing establishes trust; historical room decryption still requires the applicable Megolm session keys. Admission registration alone grants no authority over an existing account. If all enrollments are lost, signup with a new key creates a separate Matrix account.
+
+### 14.2 Continuity and production gates
+
+Across a host or cloud move, preserve the public Matrix server name, did-login issuer, MAS upstream provider ID, registration and sector, account reservations, subject mappings, keys and databases (D4, §13.7). Restore and check the existing Matrix users and devices under H2-01. A change of identity namespace requires H2-03 before rollout. Production also requires I1-19 and I1-23 and the corresponding real-provider checks in I2.
 
 ## References
 
-- Sign-In with Key (SIWK), the sign-in protocol: `did-root-auth/specs/sign-in-with-key.md`.
-- Sign-in specification: `did-root-auth/docs/features/mvp/spec.md`, which records how did-login implements SIWK.
-- Sign-in integration: [../sign-in-integration/spec.md](../sign-in-integration/spec.md).
+- Sign-In with Key (SIWK), the protocol: `did-root-auth/specs/sign-in-with-key.md` (§2.10.1 unattended sign-in, §3.6.1 following redirects and the agent's callback, §5.3 continuity).
+- Sign-in specification: `did-root-auth/docs/features/mvp/spec.md` (did-root-auth D17, D18, D21–D24; integration interface §7.1; tokens for services §7.12; implementation choices for SIWK's open issues §17.1).
+- RFC 8252, OAuth 2.0 for Native Apps (loopback and private-use callbacks).
+- Matrix Client-Server API: [authorization code grant](https://spec.matrix.org/latest/client-server-api/#authorisation-code-grant) (HTTPS fragment response mode) and [refresh token grant](https://spec.matrix.org/latest/client-server-api/#refresh-token-grant) (standard MAS refresh).
+- MAS source and documentation: `element-hq/matrix-authentication-service` (`v1.28.0`): admin API, personal sessions, scopes; [configuration reference](https://element-hq.github.io/matrix-authentication-service/reference/configuration.html) (`upstream_oauth2`) and [single sign-on guide](https://element-hq.github.io/matrix-authentication-service/setup/sso.html), read 2026-11-22.
+- Synapse source and documentation: `element-hq/synapse`: `rest/client/keys.py` (cross-signing upload), the `_allow_cross_signing_replacement_without_uia` admin endpoint.
+- MSC3967 (first-time cross-signing setup without user-interactive authentication).
 - matrix-rust-sdk: `matrix-org/matrix-rust-sdk` (`matrix-sdk-0.19.1`).
 - Synapse source and documentation: `element-hq/synapse`: `push/httppusher.py`, `docs/message_retention_policies.md`.
 - Sygnal: `matrix-org/sygnal`.

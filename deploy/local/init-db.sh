@@ -17,7 +17,7 @@ if [ -f /run/init/provider-password ]; then
     export PROVIDER_DB_PASS="$(cat /run/init/provider-password)"
     psql -X -v ON_ERROR_STOP=1 --username postgres --dbname postgres <<'SQL'
 \getenv provider_pass PROVIDER_DB_PASS
-CREATE ROLE didlogin LOGIN PASSWORD :'provider_pass';
+CREATE ROLE didlogin LOGIN CONNECTION LIMIT 24 PASSWORD :'provider_pass';
 CREATE DATABASE didlogin OWNER didlogin TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C';
 REVOKE CONNECT ON DATABASE didlogin FROM PUBLIC;
 SQL
