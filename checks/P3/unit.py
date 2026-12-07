@@ -1,4 +1,5 @@
-"""Exercise policy persistence and legacy migration through the operator entry points."""
+"""Exercise operator invitations, policy persistence and legacy migration."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,35 @@ with tempfile.TemporaryDirectory() as temp:
     env.update(SERVER_NAME="chat.example.org", DID_LOGIN_IMAGE="sha256:" + "a" * 64)
     subprocess.run(["deploy/operator", "prepare", "--server-name", env["SERVER_NAME"], "--test-accounts", "2",
                     "--private-settings", private], check=True, stderr=subprocess.DEVNULL)
+    invite = ["deploy/operator", "invite", "--private-settings", private]
+    def encoded_did(jwk):
+        raw = json.dumps(jwk, separators=(",", ":")).encode()
+        return "did:jwk:" + base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    def claims(*args):
+        token = subprocess.check_output([*invite, *args], text=True).strip()
+        _, payload, _ = token.split(".")
+        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+    public_key = {"crv": "Ed25519", "kty": "OKP", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}
+    subject = encoded_did(public_key)
+    bound = claims("--subject", subject)
+    phone = encoded_did({"crv": "P-256", "kty": "EC", "x": "1Ze8og0vnDVv8k3P6awIVUSHYfqjOj1NiwTgLy1zzZE",
+                         "y": "PkFJjl-mASwCDF_Fw9t3bwMSVaH2T2qWVLg6QnybUhI"})
+    assert claims("--subject", phone)["sub"] == phone
+    unbound = claims()
+    assert bound["sub"] == subject and "sub" not in unbound
+    assert bound["jti"] != unbound["jti"]
+    for payload in (bound, unbound):
+        assert payload["exp"] - payload["iat"] == 240
+        assert payload["iss"] == env["SERVER_NAME"] and payload["aud"] == "https://op." + env["SERVER_NAME"]
+    for invalid in ("", " " + subject, "did:web:example.org", "did:jwk:!", subject + "=",
+                    encoded_did(dict(reversed(list(public_key.items())))), encoded_did({**public_key, "d": "private"}),
+                    encoded_did({**public_key, "x": public_key["x"][:-1]})):
+        result = subprocess.run([*invite, "--subject", invalid], capture_output=True)
+        assert result.returncode != 0 and not result.stdout and b"--subject" in result.stderr
+    print("P3-13: exact invitation subject, unbound default, expiry and invalid inputs passed.", flush=True)
+
     policy = private / "render-policy.json"
     assert json.loads(policy.read_text()) == defaults
     custom = {

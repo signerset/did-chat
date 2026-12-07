@@ -4,7 +4,7 @@ import {request} from 'node:https';
 import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {random} from '../../../did-root-auth/checks/devices.mjs';
+import {client, device, random} from '../../../did-root-auth/checks/devices.mjs';
 const [site, port, state, reportDir] = process.argv.slice(2);
 const ca=readFileSync(join(state,'mas/ca.pem'));
 const matrix='matrix.'+site, op='op.'+site, issuer='https://'+op;
@@ -34,6 +34,19 @@ assert.equal(ok(await call(op,'/.well-known/openid-configuration')).issuer,issue
 for(const [host,path] of [[op,'/admin/v1/accounts'],['mas.'+site,'/api/admin/v1/users'],[matrix,'/_synapse/admin/v1/server_version']]){
   assert.equal((await call(host,path)).status,404);
 }
+const phone = device('p256');
+const boundToken = execFileSync('deploy/operator', ['invite', '--private-settings', state, '--subject', phone.did],
+  {encoding: 'utf8'}).trim();
+async function registerWithInvitation(signer) {
+  const signed = client(port, issuer).make(signer, 'register', {admission: {type: 'issuer', token: boundToken}});
+  return call(op, signed.path, {method: 'POST', body: signed.body, headers: signed.headers});
+}
+const wrongKey = await registerWithInvitation(device('p256'));
+assert.equal(wrongKey.status, 403);
+assert.equal(wrongKey.value.error, 'admission_invalid');
+assert.equal(ok(await registerWithInvitation(phone)).account_id, phone.did);
+console.log('P3-13: did-login refused another key and admitted the matching P-256 key with the same invitation.');
+
 for (const file of ['admission.json','recipient-admission.json']) {
   const token=execFileSync('deploy/operator',['invite','--private-settings',state],{encoding:'utf8'}).trim();
   writeFileSync(join(reportDir,file),JSON.stringify({type:'issuer',token}),{mode:0o600});

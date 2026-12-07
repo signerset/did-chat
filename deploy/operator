@@ -16,6 +16,45 @@ import time
 from render_policy import DEFAULT_FILE, FILENAME
 from service_settings import registration, services
 
+
+def encode(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+
+def signup_did(value):
+    """Check the canonical public JWK encoding and preserve the exact signup DID."""
+    prefix = "did:jwk:"
+    invalid = argparse.ArgumentTypeError("expected the canonical public did:jwk displayed by the signup client")
+    if not value.startswith(prefix) or len(value) > 256:
+        raise invalid
+    encoded = value[len(prefix):]
+    try:
+        jwk = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+        if not isinstance(jwk, dict):
+            raise invalid
+        key_type = (jwk.get("kty"), jwk.get("crv"))
+        if key_type == ("EC", "P-256"):
+            coordinates = ("x", "y")
+        elif key_type == ("OKP", "Ed25519"):
+            coordinates = ("x",)
+        else:
+            raise invalid
+        public = {"crv": jwk["crv"], "kty": jwk["kty"]}
+        for name in coordinates:
+            coordinate = jwk.get(name)
+            if not isinstance(coordinate, str) or len(coordinate) != 43:
+                raise invalid
+            raw = base64.urlsafe_b64decode(coordinate + "=")
+            if len(raw) != 32 or encode(raw).decode() != coordinate:
+                raise invalid
+            public[name] = coordinate
+    except ValueError as exc:
+        raise invalid from exc
+    if encode(json.dumps(public, separators=(",", ":")).encode()).decode() != encoded:
+        raise invalid
+    return value
+
+
 here = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 commands = parser.add_subparsers(dest="command", required=True)
@@ -28,6 +67,8 @@ init = commands.add_parser("initialize")
 init.add_argument("--project-name", default="did-chat")
 init.add_argument("--env-file", required=True, type=Path)
 invite = commands.add_parser("invite")
+invite.add_argument("--subject", type=signup_did, metavar="DID",
+                    help="bind the invitation to this exact canonical signup did:jwk")
 for cmd in (prepare, invite, init):
     cmd.add_argument("--private-settings", required=True, type=Path)
 args = parser.parse_args()
@@ -85,12 +126,12 @@ if args.command == "prepare":
         stage.rename(private)
 
 elif args.command == "invite":
-    def encode(value):
-        return base64.urlsafe_b64encode(value).rstrip(b"=")
     site = json.loads((private/"synapse/synapse.json").read_text())["server_name"]
     now = int(time.time())
     fields = [dict(alg="EdDSA", kid="staging", typ="siwk-admission+jwt"),
               dict(iss=site, aud="https://op."+site, jti=secrets.token_urlsafe(24), iat=now, exp=now+240)]
+    if args.subject is not None:
+        fields[1]["sub"] = args.subject
     data = b".".join(encode(json.dumps(item).encode()) for item in fields)
     with tempfile.NamedTemporaryFile() as msg:
         msg.write(data)

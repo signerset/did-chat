@@ -1,5 +1,11 @@
 # Deployment validation
 
+## Subject-bound staging invitations, 2026-12-05
+
+P3-13 exercised `deploy/operator invite --subject` with did-login `b8fb2e9` on the disposable TLS bundle. A fresh P-256 key signed a signup using another P-256 key’s invitation and received HTTP 403 `admission_invalid`. The intended key then signed with the same invitation and received its own canonical DID as the account ID. The ordinary two-invitation client also signed up both accounts, exchanged an encrypted message and observed `invalid_grant` after key removal.
+
+`scripts/check ci --phase P3` passed. Its unit checks covered exact Ed25519 and P-256 subject encoding, omitted subjects, the four-minute lifetime, and rejection of malformed or noncanonical inputs. The phone walkthrough’s shell block also ran against disposable operator settings. Hosted phone signup remains a physical-device check.
+
 ## Standalone operator client, 2026-12-02
 
 P3-14 ran the Docker-distributed client against a disposable bundle using normal container DNS and the fixture root mounted as the client image’s CA bundle. Two distinct operator invitations produced two accounts. The client matched the recipient's decrypted message to the sender, room, event ID and body, then read the same event from Synapse and verified its wire type was `m.room.encrypted`. A replacement key removed the recipient's original key. A retained, working MAS refresh token subsequently received `invalid_grant`, with each intervening successful rotation carried forward. The deployment and SDK checks use `org.oma3.chat.did_login`. CI and operator builds read the qualified provider revision from `deploy/did-root-auth.rev`.

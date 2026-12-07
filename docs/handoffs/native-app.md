@@ -63,5 +63,5 @@ Application setup synchronization uses typed control messages between the app an
 
 ## 6. Open items for the iOS spec
 
-- **Initial signup:** use the operator’s issuer invitations on the hosted staging profile. Personal key registration with an admission service belongs to the deferred personal-client contract. For an agent in evaluation mode, use the [native bindings](../../packages/native.md) to wait for eligibility (MVP §14.1).
+- **Initial signup:** display the prepared messaging DID so the operator can [issue a staging invitation for that phone](../../deploy/README.md#issue-a-staging-invitation-for-a-phone). Require an exact match between the invitation’s `sub` and that DID. Personal key registration with an admission service belongs to the deferred personal-client contract. For an agent in evaluation mode, use the [native bindings](../../packages/native.md) to wait for eligibility (MVP §14.1).
 - **Server-side key backup:** the iOS app and the agent do not enable it in the MVP (MVP §5, did-root-auth D7). The iOS spec decides whether that changes.

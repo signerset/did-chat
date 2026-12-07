@@ -262,6 +262,24 @@ After key removal, MAS rejected the retained refresh token with invalid_grant.
 
 The client also checks that Synapse stored the encrypted event and that the refresh token worked before key removal. It keeps the latest token after each rotation. This completes the hosted sign-in test. Both accounts persist and count toward the issuer quota. The container discards its temporary device keys on exit.
 
+#### Issue a staging invitation for a phone
+
+For first signup on an issuer-mode staging server, prepare the messaging key in the native app and copy the full public `did:jwk:` it displays. Preserve its case. On the VM, run [Session setup](#session-setup), then paste the DID when prompted. This command uses the local issuer created by `deploy/operator prepare --test-accounts`.
+
+```sh
+(
+  set -eu
+  . "$STATE/bundle/compose.env"
+  printf 'Signup DID displayed by the app: '
+  IFS= read -r signup_did
+  deploy/operator invite --private-settings "$PRIVATE_SETTINGS" --subject "$signup_did"
+)
+```
+
+Give the printed JWT privately to the tester. Paste it into the app’s staging invitation field and submit within four minutes. The signed `sub` claim binds the invitation to that exact key. If the token expires, issue a fresh one for the same DID. A returning account uses **Resume** with its existing key and store.
+
+If an independent issuer manages admission, ask it to set `sub` to the same public DID. The standalone two-account check above generates its keys after it reads the invitations, so its commands omit `--subject` and issue single-use tokens without that claim.
+
 ### 6. Install and test the renewal hook
 
 If you reconnected to the VM, run [Session setup](#session-setup) first. The Certbot override mounts this lineage's live and archive directories read-only so nginx sees renewed symlinks. Paste the entire block to write the hook file and make it executable. The quoted heredoc keeps the hook's commands inside the file.
