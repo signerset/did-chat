@@ -116,5 +116,44 @@ with tempfile.TemporaryDirectory() as temp:
     policy.write_text("{}")
     render(failure="expected exactly")
     assert installed(output) == after and policy.read_text() == "{}"
+    policy.write_bytes(saved)
 
-print("P3-13: persisted settings, explicit changes, verified legacy import and rejected partial policies passed.")
+    url = "https://decision.example.org/access/v1/evaluation"
+    for algorithm in ("ED25519", "EC"):
+        key = work / (algorithm + ".pem")
+        opts = ["-pkeyopt", "ec_paramgen_curve:P-256"] if algorithm == "EC" else []
+        subprocess.run(["openssl", "genpkey", "-algorithm", algorithm, *opts, "-out", key], check=True)
+        if algorithm == "EC":
+            private = work / "fresh-evaluation"
+            command = ["deploy/operator", "prepare", "--server-name", env["SERVER_NAME"]]
+        else:
+            command = ["deploy/operator", "configure-evaluation"]
+        command += ["--private-settings", private, "--caller-key", key, "--evaluation-url"]
+        wrong = subprocess.run(command + ["http://decision.example.org/eval"], capture_output=True)
+        assert wrong.returncode and not (private / "evaluation").exists()
+        result = subprocess.check_output(command + [url], text=True)
+        expected = subprocess.check_output(["node", "-e", """
+            const {createPublicKey} = require('node:crypto');
+            const {crv,kty,x,y} = createPublicKey(require('node:fs').readFileSync(process.argv[1])).export({format:'jwk'});
+            console.log('did:jwk:'+Buffer.from(JSON.stringify({crv,kty,x,y})).toString('base64url'));
+        """, key], text=True).strip()
+        assert result.strip().endswith(expected)
+        refused = subprocess.run(["deploy/operator", "invite", "--private-settings", private], capture_output=True)
+        assert refused.returncode and not refused.stdout and b"without an invitation" in refused.stderr
+        render(saved_only=True)
+        compose = ["docker", "compose", "--env-file", output / "compose.env", "-f", "deploy/compose.yaml",
+                   "config", "--format", "json"]
+        services = json.loads(subprocess.check_output(compose, env=env))["services"]
+        op = services["op"]["environment"]
+        assert op["DID_LOGIN_SIGNUP_MODES"] == "evaluation" and op["DID_LOGIN_EVALUATION_URL"] == url
+        assert "DID_LOGIN_EVALUATION_CA_FILE" not in op
+        mounts = [(name, v) for name, s in services.items() for v in s["volumes"]
+                  if v["source"] == str((private / "evaluation/caller.pem").resolve())]
+        assert len(mounts) == 1 and mounts[0][0] == "op" and mounts[0][1]["read_only"]
+        assert mounts[0][1]["target"] == op["DID_LOGIN_EVALUATION_KEY_FILE"]
+        (private / "evaluation/caller.pem").unlink()
+        render(failure="invalid evaluation settings")
+        (private / "evaluation").rename(private / "missing-evaluation")
+        render(failure="installed evaluation settings missing")
+
+print("P3-13: persisted settings, legacy import, evaluation caller DIDs and provider-only mounts passed.")

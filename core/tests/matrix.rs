@@ -523,6 +523,38 @@ async fn reject_profile() -> TestResult {
 
 #[tokio::test]
 #[ignore = "disposable rendered deployment"]
+async fn issuer_account_after_evaluation_switch() -> TestResult {
+    let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
+    let invitation = fs::read_to_string(root.join("outstanding-invitation"))?;
+    let admission = serde_json::json!({"type": "issuer", "token": invitation.trim()});
+    let signup = login("unused-invitation", true)
+        .await?
+        .sign_up(None, None, Some(admission))
+        .await;
+    assert!(
+        matches!(signup, Err(Error::SignIn(did_login_client::Error::Http(failure)))
+        if failure.http_status == Some(403) && failure.code.as_deref() == Some("admission_invalid"))
+    );
+    let ids: (String, String, String) = rusqlite::Connection::open(root.join("probe/core.sqlite"))?
+        .query_row(
+            "SELECT account,user_id,device_id FROM oauth_session",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+    let chat = login("probe", false)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    assert_eq!(
+        (chat.account_id(), chat.user_id(), chat.device_id()),
+        (ids.0.as_str(), ids.1.as_str(), ids.2.as_str())
+    );
+    chat.sync_once(5).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "disposable rendered deployment"]
 async fn issuer_login_and_refresh() -> TestResult {
     let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
     let admission = serde_json::from_slice(&fs::read(root.join("admission.json"))?)?;

@@ -1,5 +1,6 @@
 """Validate the production definition with real upstream images and private local TLS fixtures."""
 from ingress import busy_backchannels, verify_logout
+from evaluation import verify_evaluation
 
 import json
 import os
@@ -37,7 +38,8 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         run(["deploy/local/stack","image"])
         env["DID_LOGIN_IMAGE"] = run(["docker","image","inspect","--format","{{.Id}}",
                                      (fixture/"image-pin").read_text()],capture_output=True,text=True).stdout.strip()
-        run(["deploy/operator","prepare","--server-name",site,"--test-accounts","5","--private-settings",private])
+        # Leave quota for the unused invitation carried across the evaluation switch.
+        run(["deploy/operator","prepare","--server-name",site,"--test-accounts","6","--private-settings",private])
         # Only the local HTTPS certificate and probe metadata come from the disposable fixture.
         shutil.copytree(fixture/"tls", private/"tls", dirs_exist_ok=True)
         shutil.copytree(fixture/"probe", private/"probe")
@@ -151,6 +153,7 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
             synapse_log_lines=len(logs.splitlines()), log_contains_event_id=data["before"].encode() in logs,
             log_contains_message_body=b"disposable retention measurement" in logs)),flush=True)
         run(["python3", "checks/P3/ingress.py", "didchat-"+instance, site, private, output, source])
+        verify_evaluation(run, compose, render, env, "didchat-"+instance+"_backend", work, private, public_config["synapse"]["image"])
         # Exercise the Certbot layout, including symlink replacement on renewal.
         certroot = work/"letsencrypt"
         live = certroot/"live"/site

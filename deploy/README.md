@@ -8,9 +8,9 @@ The exact upstream pins are in `images.json`. Sygnal v0.15.1 retains the Apache-
 
 Back up the three PostgreSQL databases, provider-private volume (subject generation and token signing keys), Synapse media and signing key, MAS encryption/signing secrets, and private service configuration as one recoverable deployment. Quiesce writes or take coordinated snapshots before copying. Retain the original account reservations, enrollment tombstones, stored subjects and grant records. Restore that set together in isolation and check existing subjects and user IDs before returning the service to traffic. Treat backup retention independently from message expiry.
 
-The [secrets inventory and rotation procedures](secrets.md) cover the homeserver, provider, optional decision service and app-operated push gateway.
+The [secrets inventory and rotation procedures](secrets.md) cover the homeserver, provider, decision service and app-operated push gateway.
 
-The walkthrough uses issuer invitations. Enabling an external signup evaluator on a hosted server requires a release pinned to the qualified provider, its private caller key mount and a decision-service registration. Apply this change in place. Preserve databases, accounts, registrations, subject mappings and sessions, and test returning sign-in before accepting a new signup.
+Issuer invitations are for staging and tests only. Production signup requires a positive AuthZEN decision for each new account. Operators can provision evaluation from the start or [switch an existing installation to decision-based signup](#switch-to-decision-based-signup). That switch is one-way.
 
 ## Start a staging homeserver on Debian
 
@@ -166,7 +166,7 @@ The operator-owned `$STATE/private/render-policy.json` holds the backend subnet,
 
 Edit the file for deliberate policy changes and re-render. The ordinary render command also accepts explicitly set policy environment variables, validates them and saves the changed values. Unsetting a variable in the shell preserves its saved value. The upgrade command below uses `--saved-policy` to reject conflicting shell values.
 
-This staging issuer can admit up to 25 accounts. Its Ed25519 private key stays outside every service mount. For an independently managed issuer, use `--trusted-issuers /secure/issuers.json` in place of `--test-accounts`. Obtain the public key and issuer identifier from the authority that signs admission JWTs, agree its key ID and quota, and supply a JSON array with `issuer`, `kid`, `alg` (`EdDSA` or `ES256`), `public_pem` and positive `limit`. The authority keeps its signing key.
+This staging issuer can admit up to 25 accounts. Its Ed25519 private key stays outside every service mount. For an independently managed **staging or test** issuer, use `--trusted-issuers /secure/issuers.json` in place of `--test-accounts`. Obtain the public key and issuer identifier from the authority that signs admission JWTs, agree its key ID and quota, and supply a JSON array with `issuer`, `kid`, `alg` (`EdDSA` or `ES256`), `public_pem` and positive `limit`. The authority keeps its signing key. For a fresh production configuration, use `prepare --evaluation-url` and the [decision-service registration procedure](#switch-to-decision-based-signup).
 
 ```sh
 (
@@ -204,7 +204,9 @@ Initialization defaults to Compose project `did-chat`. For a different project, 
 
 ### 5. Test sign-in, encrypted messaging and logout
 
-Choose one location for this test. Use a workstation on another network to exercise the same public path as an app, or use the VM if its network routes traffic back to its public address. Both paths use the same client, public CA roots and two single-use invitations. Each invitation expires four minutes after issuance. Build the client before issuing either invitation. With an independent admission issuer, pipe two fresh JWTs from that issuer to the client instead.
+Before admitting the first account, take the coordinated backup and [record the subject-secret baseline](secrets.md#subject-secret-baseline).
+
+This two-account test requires issuer-mode staging or test accounts. For evaluation, use the [decision-based signup checks](#switch-to-decision-based-signup). For the issuer test, use a workstation on another network to exercise the same public path as an app, or use the VM if its network routes traffic back to its public address. Both paths use the same client, public CA roots and two single-use invitations. Each invitation expires four minutes after issuance. Build the client before issuing either invitation. With an independent test issuer, pipe two fresh JWTs from that issuer to the client instead.
 
 #### From another network
 
@@ -321,6 +323,8 @@ The same Compose file defines every homeserver service. Only the reverse proxy p
 
 Open a fresh SSH session as the original deployment user and run [Session setup](#session-setup). Schedule a short service interruption. Record the running did-chat revision and provider image ID, retain the release’s source archives for its recipients, and take the coordinated backup described above, including the existing private and rendered settings. Keep the same Compose project, server name, databases and volumes. Use the existing admission and signing keys throughout the upgrade.
 
+For an existing installation without a subject-secret baseline, record it from the verified running generation at this coordinated backup. Make the independent offline copy and compare it with the trusted check before the upgrade. See [Subject secret baseline](secrets.md#subject-secret-baseline).
+
 **Select the release.** For a deployment tracking a release branch, fast-forward its clean checkout:
 
 ```sh
@@ -391,7 +395,45 @@ dc exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 \
 )
 ```
 
-Use an existing enrollment to verify sign-in returns the same full Matrix user ID with its device store intact. Run the [external workstation test](#from-another-network) to check public discovery, encrypted delivery and logout against the upgraded release. If testing on the VM, use the step 4 public check and the [VM client instructions](#from-the-vm). At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
+Use an existing enrollment to verify sign-in returns the same full Matrix user ID with its device store intact. With issuer admission, run the [external workstation test](#from-another-network) for encrypted delivery and logout. With evaluation, use the registered decision service and the checks below. At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
+
+## Switch to decision-based signup
+
+**Before switching, confirm which clients can create a new account.** On an isolated evaluation deployment, exercise every app and agent type you intend to admit with a new test DID and its intended policy. Each client must be able to sign a signup with `admission` omitted, and the decision service must recognize and approve its DID. Include a denied DID. A client that always sends an invitation receives HTTP 403 `admission_invalid`, even with an unexpired invitation. If a required client can only use invitations, keep the installation on staging until its evaluation flow works.
+
+**The switch is one-way.** Once the provider runs evaluation, outstanding invitations cannot admit an account and step 5’s invitation-based two-account check stops working. A missing saved evaluation configuration stops a re-render and must be restored. Existing enrollments keep their account, Matrix user and device. A decision-service outage prevents new signups and existing users can still sign in.
+
+For an existing installation, complete the [upgrade](#upgrade-a-running-homeserver), including the provider role budget, using this release’s `deploy/did-root-auth.rev`. Keep the server name, project, volumes and roles. Record an existing test account’s Matrix user and device ID and verify its sign-in before cutover.
+
+Obtain the exact HTTPS decision endpoint. On the protected VM, prepare a dedicated unencrypted PKCS#8 Ed25519 or P-256 caller key. For example, generate a new key in an empty operator-only directory with `(umask 077; openssl genpkey -algorithm ED25519 -out caller.pem)`. Run [Session setup](#session-setup). For an **existing** installation, stage the new settings using the actual file and endpoint:
+
+```sh
+deploy/operator configure-evaluation --private-settings "$STATE/private" \
+  --evaluation-url https://decision.example.org/access/v1/evaluation \
+  --caller-key /secure/operator/caller.pem
+```
+
+For a fresh installation, run step 3’s `deploy/operator prepare` with the same evaluation arguments in place of `--test-accounts 25`. For a private decision-service CA add `--evaluation-ca /secure/operator/decision-root.pem`. Public certificates use the provider’s system trust roots. Both commands save the settings and key in `$STATE/private/evaluation/` and print the caller’s public DID. At this point the local invitation helper stops issuing tokens. Register the caller DID with the decision operator for action `signup`, resource type `siwk-provider` and resource ID `https://op.<server-name>` at the exact endpoint. Back up the settings and key before rendering. On a fresh installation, render in step 3 and initialize in step 4, record the subject-secret baseline and run the evaluation checks below.
+
+For an **existing** installation, apply the switch with the release’s image and TLS profile. The walkthrough’s Certbot/local-image profile uses:
+
+```sh
+(
+  set -eu
+  . "$STATE/bundle/compose.env"
+  export SERVER_NAME DID_LOGIN_IMAGE
+  deploy/render --saved-policy --certbot --local-images --private-settings "$PRIVATE_SETTINGS" --output "$OUTPUT" --source-dir "$SOURCE_DIR"
+  dc config --quiet
+  dc up -d --no-deps --force-recreate op
+  deploy/operator initialize --private-settings "$PRIVATE_SETTINGS" --env-file "$OUTPUT/compose.env"
+  dc exec -T tls nginx -t -c /config/nginx.conf
+  dc exec -T tls nginx -c /config/nginx.conf -s reload
+)
+```
+
+**Verify evaluation from another network.** On an upgraded installation, first sign in with the existing account and check its recorded Matrix user and device. With the decision operator, deny one fresh test DID and approve two others using the intended clients. Submit signed signups without an invitation. Verify the denial creates no account, the approved accounts can exchange an encrypted message, and removing one enrollment causes MAS to reject its retained refresh token while the other account still works. During an authorized outage test, verify refusal of a new signup and continued sign-in for an enrolled account. Switching admission alone requires no staging reset.
+
+The renderer reuses the saved decision URL, caller key and CA choice on subsequent upgrades. To rotate the caller, register the replacement public DID, install the new PKCS#8 file as `evaluation/caller.pem` with mode 0444 inside the operator-only directory, then re-render and recreate `op` before withdrawing the old trust. Only did-login mounts the evaluation files, read-only.
 
 ## Single-server ingress
 

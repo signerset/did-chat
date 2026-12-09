@@ -49,6 +49,9 @@ services:
       timeout: 4s
       retries: 45
   op:
+    extends:
+      file: admission.yaml
+      service: ${BUNDLE_SIGNUP_PROFILE:-issuer}
     restart: unless-stopped
     pull_policy: ${DID_LOGIN_PULL_POLICY:-missing}
     image: ${DID_LOGIN_IMAGE:?run deploy/render}
@@ -59,7 +62,6 @@ services:
       DID_LOGIN_LISTEN: 0.0.0.0:8090
       DID_LOGIN_ADMIN_LISTEN: 0.0.0.0:8091
       DID_LOGIN_ADMIN_CREDENTIAL_FILE: /run/provider/operator-credential
-      DID_LOGIN_SIGNUP_MODES: ${SIGNUP_MODES:-issuer}
       DID_LOGIN_ISSUER_KEYS_FILE: /run/provider/trusted-issuers.json
       DID_LOGIN_REQUIRE_LOGOUT: "true"
       DID_LOGIN_LOGOUT_CA_FILE:

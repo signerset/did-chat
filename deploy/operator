@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import hashlib
 import subprocess
 import tempfile
 import time
 
 from render_policy import DEFAULT_FILE, FILENAME
+from evaluation_settings import read_evaluation
 from service_settings import registration, services
 
 
@@ -61,20 +63,48 @@ commands = parser.add_subparsers(dest="command", required=True)
 prepare = commands.add_parser("prepare")
 prepare.add_argument("--server-name", required=True)
 policy = prepare.add_mutually_exclusive_group(required=True)
-policy.add_argument("--trusted-issuers", type=Path, help="authorized production issuer configuration")
+policy.add_argument("--trusted-issuers", type=Path, help="public issuer configuration for staging or tests")
 policy.add_argument("--test-accounts", type=int, help="create an operator-only staging issuer with this account limit")
+policy.add_argument("--evaluation-url", help="exact HTTPS signup decision endpoint (required for production)")
+evaluation = commands.add_parser("configure-evaluation", help="prepare an existing bundle for decision-based signup")
+evaluation.add_argument("--evaluation-url", required=True)
+for cmd in (prepare, evaluation):
+    cmd.add_argument("--caller-key", type=Path, help="dedicated PKCS#8 Ed25519 or P-256 private key")
+    cmd.add_argument("--evaluation-ca", type=Path, help="additional PEM root for a private decision endpoint")
 init = commands.add_parser("initialize")
 init.add_argument("--project-name", default="did-chat")
 init.add_argument("--env-file", required=True, type=Path)
 invite = commands.add_parser("invite")
 invite.add_argument("--subject", type=signup_did, metavar="DID",
                     help="bind the invitation to this exact canonical signup did:jwk")
-for cmd in (prepare, invite, init):
+for cmd in (prepare, evaluation, invite, init):
     cmd.add_argument("--private-settings", required=True, type=Path)
 args = parser.parse_args()
 private = args.private_settings.resolve()
 os.umask(0o077)
 
+def stage_evaluation(root):
+    if not args.caller_key:
+        parser.error("--evaluation-url requires --caller-key")
+    dest = root / "evaluation"
+    if dest.exists():
+        parser.error("evaluation settings already exist")
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        stage = Path(tmp) / "evaluation"
+        stage.mkdir()
+        shutil.copyfile(args.caller_key, stage / "caller.pem")
+        if args.evaluation_ca:
+            shutil.copyfile(args.evaluation_ca, stage / "ca.pem")
+        (stage / "settings.json").write_text(json.dumps(dict(url=args.evaluation_url, private_ca=bool(args.evaluation_ca))))
+        try:
+            _, did = read_evaluation(stage)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            parser.error(f"invalid evaluation settings: {error}")
+        # Only these individual files are mounted. The host parent stays 0700.
+        for pem in stage.glob("*.pem"):
+            pem.chmod(0o444)
+        stage.rename(dest)
+    print("Evaluation caller public DID:", did)
 
 def generate(stage, site):
     for name in ("pg", "data", "mas", "synapse", "provider", "tls"):
@@ -103,6 +133,9 @@ def generate(stage, site):
         subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
         pem = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout"], text=True)
         issuers = [dict(issuer=site, kid="staging", alg="EdDSA", public_pem=pem, limit=args.test_accounts)]
+    elif args.evaluation_url:
+        stage_evaluation(stage)
+        issuers = []
     else:
         issuers = json.loads(args.trusted_issuers.read_text())
         if not isinstance(issuers, list) or not issuers:
@@ -113,6 +146,8 @@ def generate(stage, site):
 
 
 if args.command == "prepare":
+    if (args.caller_key or args.evaluation_ca) and not args.evaluation_url:
+        parser.error("--caller-key and --evaluation-ca require --evaluation-url")
     site = args.server_name
     if len(site) > 253 or "." not in site or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", s)
                                                       for s in site.split(".")):
@@ -125,7 +160,14 @@ if args.command == "prepare":
         generate(stage, site)
         stage.rename(private)
 
+elif args.command == "configure-evaluation":
+    if not (private / "provider" / "trusted-issuers.json").is_file():
+        parser.error("expected an existing bundle's private settings")
+    stage_evaluation(private)
+
 elif args.command == "invite":
+    if (private / "evaluation").exists():
+        parser.error("this bundle is configured for evaluation; new clients must sign up without an invitation")
     site = json.loads((private/"synapse/synapse.json").read_text())["server_name"]
     now = int(time.time())
     fields = [dict(alg="EdDSA", kid="staging", typ="siwk-admission+jwt"),

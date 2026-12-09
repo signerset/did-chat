@@ -1,0 +1,25 @@
+services:
+  issuer:
+    environment:
+      DID_LOGIN_SIGNUP_MODES: ${SIGNUP_MODES:-issuer}
+  evaluation:
+    environment:
+      DID_LOGIN_SIGNUP_MODES: evaluation
+      DID_LOGIN_EVALUATION_URL: ${BUNDLE_EVALUATION_URL:-}
+      DID_LOGIN_EVALUATION_KEY_FILE: /run/evaluation/caller.pem
+    volumes:
+      - type: bind
+        source: ${PRIVATE_SETTINGS}/evaluation/caller.pem
+        target: /run/evaluation/caller.pem
+        read_only: true
+        bind: {create_host_path: false}
+  evaluation-private-ca:
+    extends: {service: evaluation}
+    environment:
+      DID_LOGIN_EVALUATION_CA_FILE: /run/evaluation/ca.pem
+    volumes:
+      - type: bind
+        source: ${PRIVATE_SETTINGS}/evaluation/ca.pem
+        target: /run/evaluation/ca.pem
+        read_only: true
+        bind: {create_host_path: false}

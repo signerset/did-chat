@@ -8,8 +8,10 @@ import os
 from pathlib import Path
 import tempfile
 import re
+import subprocess
 
 from render_policy import FILENAME, read_policy, recover_policy, write_policy
+from evaluation_settings import read_evaluation
 
 here = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
@@ -87,6 +89,16 @@ if not (source / "manifest.json").is_file():
     parser.error("source manifest missing (run deploy/package-source)")
 pins = json.loads((here / "images.json").read_text())
 env = {}
+evaluation = private / "evaluation"
+if evaluation.exists():
+    try:
+        decision, _ = read_evaluation(evaluation)
+    except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as error:
+        parser.error(f"invalid evaluation settings: {error}")
+    env["BUNDLE_SIGNUP_PROFILE"] = "evaluation-private-ca" if decision["private_ca"] else "evaluation"
+    env["BUNDLE_EVALUATION_URL"] = decision["url"]
+elif (output / "compose.env").is_file() and "BUNDLE_SIGNUP_PROFILE='evaluation" in (output / "compose.env").read_text():
+    parser.error("installed evaluation settings missing; restore the private evaluation directory")
 if not args.local_images:
     mirror = setting("IMAGE_MIRROR").rstrip("/")
     if not re.fullmatch(r"[a-z0-9.-]+(?::[0-9]+)?(?:/[a-z0-9._-]+)*", mirror):

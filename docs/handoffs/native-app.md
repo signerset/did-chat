@@ -21,7 +21,7 @@ On a physical device against the stock development stack, test signup, extension
 | MSG-A-002; MSG-KEY-005's external identity-to-Matrix mapping | Replaced: messaging accounts are independent MAS users, not mapped from another account system | did-root-auth D3 |
 | Agent pairing | Replaced by connection invitations, acceptance by both sides, and standard Matrix verification. There is no pairing secret or custom pairing protocol. | did-root-auth D12, D13; MVP §8 |
 | Adding a device | An enrolled device authorizes it, then the new device proves it holds its own key | did-root-auth §7.4 |
-| Signup | Follow the homeserver’s admission policy. Issuer-mode signup takes an invitation bound to the signup key. In evaluation mode, the provider checks eligibility at first signed signup. Personal key registration is deferred under MVP §14.1. | did-root-auth D12, D15, §7.2 |
+| Signup | Follow the homeserver’s admission policy. Issuer-mode staging and tests take an invitation bound to the signup key. Production clients omit `admission` and the provider checks eligibility at first signed signup. Personal key registration is deferred under MVP §14.1. | did-root-auth D12, D15, §7.2 |
 
 ## 2. Sign-in and keys
 
@@ -47,7 +47,7 @@ An unrecognized exception escaping either callback also reaches the app as `.sig
 
 **Proposed** flow for the app's side, replacing the withdrawn pairing protocol:
 
-1. "Add agent" creates a connection invitation and shows the setup instruction: the homeserver, the owner's Matrix user ID, and the connection invitation. For a new agent, the operator’s issuer may supply a key-bound signup invitation, or the provider may evaluate the agent’s DID at signup. Returning agents use their existing enrollment. A connection invitation requests only a connection (MVP §14.1, did-root-auth §7.2, §12.1).
+1. "Add agent" creates a connection invitation and shows the setup instruction: the homeserver, the owner's Matrix user ID, and the connection invitation. For a new agent, production evaluates the agent’s DID at signup. Issuer-mode staging may supply a key-bound signup invitation. Returning agents use their existing enrollment. A connection invitation requests only a connection (MVP §14.1, did-root-auth §7.2, §12.1).
 2. The agent asks to connect. The app shows the request with the agent's user ID. The owner checks it against the user ID the agent reported in its own chat, then accepts.
 3. The owner verifies the agent with standard Matrix verification: preferably by scanning the QR code the agent shows, otherwise by comparing emoji ([agent-client research §9](../research/agent-client.md#9-verifying-the-owner)). A scan verifies the agent for the app, but the agent's side must still confirm the scan before it trusts the owner. How the agent obtains that confirmation is unresolved, and the app's flow may need a step for it.
 4. Until verification completes, the app shows the agent as unverified and sends it no control messages. If the agent's master key later changes, the app returns to that state until the owner verifies again (MVP §8.3).
@@ -63,5 +63,5 @@ Application setup synchronization uses typed control messages between the app an
 
 ## 6. Open items for the iOS spec
 
-- **Initial signup:** display the prepared messaging DID so the operator can [issue a staging invitation for that phone](../../deploy/README.md#issue-a-staging-invitation-for-a-phone). Require an exact match between the invitation’s `sub` and that DID. Personal key registration with an admission service belongs to the deferred personal-client contract. For an agent in evaluation mode, use the [native bindings](../../packages/native.md) to wait for eligibility (MVP §14.1).
+- **Initial signup:** on issuer-mode staging, display the prepared messaging DID so the operator can [issue a staging invitation for that phone](../../deploy/README.md#issue-a-staging-invitation-for-a-phone). Require an exact match between the invitation’s `sub` and that DID. Personal key registration with an admission service belongs to the deferred personal-client contract. For an agent in evaluation mode, use the [native bindings](../../packages/native.md) to wait for eligibility (MVP §14.1).
 - **Server-side key backup:** the iOS app and the agent do not enable it in the MVP (MVP §5, did-root-auth D7). The iOS spec decides whether that changes.
