@@ -46,6 +46,13 @@ pub enum ChatError {
     Matrix { reason: String },
     #[error("message subscription lost events")]
     MissedMessages,
+    #[error("Room creation outcome unknown; reconcile rooms from sync")]
+    RoomCreationUncertain {
+        http_status: Option<u16>,
+        matrix_code: Option<String>,
+    },
+    #[error("Joined room with confirmed encryption required")]
+    RoomEncryptionRequired,
     #[error("initial signup deadline expired")]
     SignupTimedOut,
     #[error("initial signup cancelled")]
@@ -91,6 +98,14 @@ impl From<did_chat_core::Error> for ChatError {
     fn from(value: did_chat_core::Error) -> Self {
         use did_chat_core::Error;
         match value {
+            Error::RoomCreationUncertain {
+                http_status,
+                matrix_code,
+            } => Self::RoomCreationUncertain {
+                http_status,
+                matrix_code,
+            },
+            Error::RoomEncryptionRequired => Self::RoomEncryptionRequired,
             Error::ResetUnavailable => Self::ResetUnavailable,
             Error::UnexpectedPage => Self::UnexpectedPage,
             Error::VerifiedUserChangedIdentity => Self::ChangedIdentity,
@@ -280,6 +295,47 @@ pub struct Message {
     pub event_id: String,
     pub body: String,
 }
+#[derive(uniffi::Enum)]
+pub enum RoomEncryption {
+    Unknown,
+    Unencrypted,
+    Encrypted,
+}
+impl From<did_chat_core::RoomEncryption> for RoomEncryption {
+    fn from(value: did_chat_core::RoomEncryption) -> Self {
+        match value {
+            did_chat_core::RoomEncryption::Unknown => Self::Unknown,
+            did_chat_core::RoomEncryption::Unencrypted => Self::Unencrypted,
+            did_chat_core::RoomEncryption::Encrypted => Self::Encrypted,
+        }
+    }
+}
+#[derive(uniffi::Enum)]
+pub enum RoomMembership {
+    Joined,
+    Invited,
+}
+impl From<did_chat_core::RoomMembership> for RoomMembership {
+    fn from(value: did_chat_core::RoomMembership) -> Self {
+        match value {
+            did_chat_core::RoomMembership::Joined => Self::Joined,
+            did_chat_core::RoomMembership::Invited => Self::Invited,
+        }
+    }
+}
+#[derive(uniffi::Record)]
+pub struct RoomSummary {
+    pub room_id: String,
+    pub membership: RoomMembership,
+    pub display_name: String,
+    pub encryption: RoomEncryption,
+}
+#[derive(uniffi::Record)]
+pub struct RoomMember {
+    pub user_id: String,
+    pub membership: RoomMembership,
+    pub display_name: Option<String>,
+}
 #[derive(uniffi::Record)]
 pub struct Trust {
     pub cross_signed_device: bool,
@@ -361,6 +417,43 @@ impl Messenger {
     }
     pub async fn reset_cross_signing(&self) -> Result<(), ChatError> {
         Ok(self.chat.reset_cross_signing().await?)
+    }
+    pub async fn room_summaries(&self) -> Result<Vec<RoomSummary>, ChatError> {
+        Ok(self
+            .chat
+            .room_summaries()
+            .await?
+            .into_iter()
+            .map(|r| RoomSummary {
+                room_id: r.room_id,
+                membership: r.membership.into(),
+                display_name: r.display_name,
+                encryption: r.encryption.into(),
+            })
+            .collect())
+    }
+    pub async fn room_members(&self, room_id: String) -> Result<Vec<RoomMember>, ChatError> {
+        Ok(self
+            .chat
+            .room_members(&room_id)
+            .await?
+            .into_iter()
+            .map(|m| RoomMember {
+                user_id: m.user_id,
+                membership: m.membership.into(),
+                display_name: m.display_name,
+            })
+            .collect())
+    }
+    pub async fn room_encryption(&self, room_id: String) -> Result<RoomEncryption, ChatError> {
+        Ok(self.chat.room_encryption(&room_id).await?.into())
+    }
+    pub async fn create_dm_once(
+        &self,
+        user: String,
+        operation_id: String,
+    ) -> Result<String, ChatError> {
+        Ok(self.chat.create_dm_once(&user, &operation_id).await?)
     }
     pub async fn create_dm(&self, user: String) -> Result<String, ChatError> {
         Ok(self.chat.create_dm(&user).await?)

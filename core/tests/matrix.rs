@@ -977,3 +977,166 @@ async fn reject_wrong_broker() -> TestResult {
     ));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real local MAS/Synapse stack"]
+async fn two_phone_room() -> TestResult {
+    let a = login("room-creator", true)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    let b = login("room-invitee", true)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    cycle(&[&a, &b]).await?;
+    a.bootstrap_cross_signing().await?;
+    b.bootstrap_cross_signing().await?;
+    ready_for_sync(&[&a, &b]).await?;
+    use did_chat_core::{RoomEncryption, RoomMembership};
+    let site = env::var("CHAT_TEST_SITE")?;
+    let mut transport = Transport::default();
+    transport.add_ca(&fs::read(env::var("CHAT_TEST_CA")?)?)?;
+    transport.resolve(
+        format!("matrix.{site}"),
+        format!("127.0.0.1:{}", env::var("CHAT_TEST_PORT")?).parse()?,
+    );
+    let http = transport.https_client()?;
+    let api = format!("https://matrix.{site}/_matrix/client/v3");
+    let db_path = PathBuf::from(env::var("CHAT_TEST_STORE")?).join("room-creator/core.sqlite");
+    let access: String = rusqlite::Connection::open(&db_path)?.query_row(
+        "SELECT access FROM oauth_session",
+        [],
+        |r| r.get(0),
+    )?;
+    http.put(format!("{api}/profile/{}/displayname", a.user_id()))
+        .bearer_auth(&access)
+        .json(&serde_json::json!({"displayname":"Trial sender"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let room = a.create_dm_once(b.user_id(), "trial-conversation").await?;
+    assert_eq!(
+        a.create_dm_once(b.user_id(), "trial-conversation").await?,
+        room
+    );
+    assert!(matches!(
+        a.create_dm_once(a.user_id(), "trial-conversation").await,
+        Err(Error::Invalid)
+    ));
+    ready_for_sync(&[&a, &b]).await?;
+    assert_eq!(b.invites().await?, std::slice::from_ref(&room));
+    assert!(
+        b.room_summaries()
+            .await?
+            .iter()
+            .any(|r| r.room_id == room && r.membership == RoomMembership::Invited)
+    );
+    assert!(matches!(
+        b.send_text(&room, "must not send while invited").await,
+        Err(Error::RoomEncryptionRequired)
+    ));
+    b.join(&room).await?;
+    ready_for_sync(&[&a, &b]).await?;
+    b.join(&room).await?;
+    let rooms = b.room_summaries().await?;
+    assert!(rooms.iter().any(|r| r.room_id == room
+        && r.membership == RoomMembership::Joined
+        && r.encryption == RoomEncryption::Encrypted
+        && r.display_name.contains("Trial sender")));
+    let members = b.room_members(&room).await?;
+    assert!(members.iter().any(|m| m.user_id == a.user_id()
+        && m.membership == RoomMembership::Joined
+        && m.display_name.as_deref() == Some("Trial sender")));
+    assert!(
+        members
+            .iter()
+            .any(|m| m.user_id == b.user_id() && m.membership == RoomMembership::Joined)
+    );
+    assert_eq!(b.room_encryption(&room).await?, RoomEncryption::Encrypted);
+    let mut incoming = a.subscribe();
+    let first = b.send_text(&room, "invitee sends first").await?;
+    assert!(received(&a, &mut incoming, &first).await?);
+    let mut incoming = b.subscribe();
+    let reply = a.send_text(&room, "creator replies").await?;
+    assert!(received(&b, &mut incoming, &reply).await?);
+    for event in [&first, &reply] {
+        let wire: Value = http
+            .get(format!("{api}/rooms/{room}/event/{event}"))
+            .bearer_auth(&access)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(wire["type"], "m.room.encrypted");
+        assert_eq!(wire["event_id"], event.as_str());
+    }
+    // Lose the local acknowledgement after Synapse has actually created the room.
+    // The original room, pending journal entry and recipient's new invite all survive.
+    rusqlite::Connection::open(&db_path)?.execute_batch(
+        "CREATE TRIGGER lose_ack BEFORE UPDATE OF room_id ON dm_creates
+         WHEN NEW.operation_id='lost-ack' BEGIN SELECT RAISE(ABORT,'test write failure'); END;",
+    )?;
+    assert!(matches!(
+        a.create_dm_once(b.user_id(), "lost-ack").await,
+        Err(Error::RoomCreationUncertain { .. })
+    ));
+    rusqlite::Connection::open(&db_path)?.execute_batch("DROP TRIGGER lose_ack")?;
+    let creator_account = a.account_id().to_owned();
+    drop(a);
+    let a = login("room-creator", true)
+        .await?
+        .resume(creator_account)
+        .await?;
+    assert!(matches!(
+        a.create_dm_once(b.user_id(), "lost-ack").await,
+        Err(Error::RoomCreationUncertain { .. })
+    ));
+    ready_for_sync(&[&a, &b]).await?;
+    assert_eq!(a.room_summaries().await?.len(), 2);
+    let candidates = b.invites().await?;
+    assert_eq!(candidates.len(), 1);
+    assert_ne!(candidates[0], room);
+    let account = b.account_id().to_owned();
+    let device = b.device_id().to_owned();
+    drop(b);
+    let b = login("room-invitee", true).await?.resume(account).await?;
+    assert_eq!(b.device_id(), device);
+    ready_for_sync(&[&a, &b]).await?;
+    assert!(
+        b.room_summaries()
+            .await?
+            .iter()
+            .any(|r| r.room_id == room && r.encryption == RoomEncryption::Encrypted)
+    );
+    let mut incoming = b.subscribe();
+    let next = a.send_text(&room, "after relaunch").await?;
+    assert!(received(&b, &mut incoming, &next).await?);
+    // Independent creations by two peers can both succeed. Expose both room IDs.
+    let second = b
+        .create_dm_once(a.user_id(), "another-phone-intent")
+        .await?;
+    assert_ne!(room, second);
+    ready_for_sync(&[&a, &b]).await?;
+    assert!(a.invites().await?.contains(&second));
+    assert!(b.room_summaries().await?.iter().any(|r| r.room_id == room));
+    // A joined plaintext room must never be usable for outbound chat.
+    let plain: Value = http
+        .post(format!("{api}/createRoom"))
+        .bearer_auth(&access)
+        .json(&serde_json::json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let plain = plain["room_id"].as_str().ok_or("missing room")?;
+    ready_for_sync(&[&a, &b]).await?;
+    assert_eq!(a.room_encryption(plain).await?, RoomEncryption::Unencrypted);
+    assert!(matches!(
+        a.send_text(plain, "local guard").await,
+        Err(Error::RoomEncryptionRequired)
+    ));
+    Ok(())
+}

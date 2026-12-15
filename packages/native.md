@@ -29,3 +29,18 @@ Swift throws `ChatError.SignIn(kind:httpStatus:retryAfterSeconds:code:reason:)`.
 In both `publicJwk` and `sign`, translate the platform outcome into the declared callback error. Swift can throw `DeviceSignerError.Unavailable`, `.Cancelled`, `.Misconfigured` or `.Failed`. Kotlin can throw the corresponding `DeviceSignerException.Unavailable()`, `Cancelled()`, `Misconfigured()` or `Failed()` subclasses. Report a cancelled Face ID prompt as `Cancelled` and a known invalid signer configuration as `Misconfigured`. An unrecognized exception becomes `signerFailed`. The sign-in result omits its private text. Local failures carry no HTTP status, retry delay or protocol code. Each ends the current signup attempt.
 
 For a 503 with no SIWK admission answer, the core returns `temporarilyUnavailable` on the first failure. The caller decides when to call again using a fresh login handle, the same key and the same directory. A timeout of the admission window, explicit cancellation and an unexpected consent page still have dedicated cases (`SignupTimedOut`, `SignupCancelled`, `UnexpectedPage`). Reusing a consumed login handle returns `InvalidArgument`. Ordinary messaging and verification keep their operation-specific errors.
+
+## Room state and uncertain operations
+
+After a successful `syncOnce`, use these Swift methods on `Messenger`. The Kotlin binding exposes the same operations.
+
+| Method | Result |
+| --- | --- |
+| `roomSummaries()` | An array of joined and invited rooms from the SDK store. Each summary has `roomId`, `membership` (joined or invited), the SDK’s calculated `displayName`, and `encryption` (unknown, unencrypted or encrypted). |
+| `roomMembers(roomId:)` | Active members with exact `userId`, optional room-scoped `displayName`, and `membership`. A joined room can fetch missing membership. An invitation has only the stripped state supplied by the server. |
+| `roomEncryption(roomId:)` | The SDK’s encryption state. In a joined room the SDK requests missing state from the homeserver. A request error leaves Send disabled until a successful check. |
+| `createDmOnce(user:operationId:)` | The created room ID. Store a UUID per deliberate creation before calling. Reusing that ID in the same account/device store returns the recorded room or throws `ChatError.RoomCreationUncertain(httpStatus:matrixCode:)`. A different peer with the same operation ID is invalid. |
+
+Show Send only for a joined room with confirmed encrypted state. Refresh selected-room state after sync, joining, and reopening the store. The receiver can send the first message as soon as these checks pass. `sendText(room:body:)` checks membership and encryption again in Rust. `ChatError.RoomEncryptionRequired` means the caller should refresh state. SDK trust and key-sharing checks can still fail separately. Use Matrix user and room IDs for addressing, selection and verification. Treat names as untrusted display text, render them as text, and show the exact ID when distinguishing people with the same name.
+
+On an uncertain create, keep the operation ID, sync and show the joined and invited rooms with their exact IDs and participant memberships. If the invite already exists, accept that room. If several rooms match, let the user select one. An empty list after one sync does not establish that the POST failed. A pending operation never submits another create; only a separate, explicit new-room action gets a new operation ID. The first failed HTTP response can supply the status and Matrix error code. A crash or lost response can leave both fields empty. After an uncertain join, sync, look up the same room ID, and retry `join(room:)` only when still invited. Keep both rooms and their histories if independent creators already made two.

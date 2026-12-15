@@ -52,9 +52,26 @@ Run `provider_signing_op publish_key RS256`, record the new public ID and check 
 
 **Decision-service custody.** The homeserver operator holds the caller’s private key. Give the decision operator its public DID, allowed action and exact issuer. Before withdrawing old trust, test an allowed signup, a denial, and sign-in by an existing account. The decision operator owns its internal credentials and backups. See did-root-auth’s [provider custody guide](https://github.com/signerset/did-root-auth/blob/HEAD/docs/operations/secrets.md) at the deployed revision.
 
+### Post-quantum backup recipient
+
+Use the native hybrid ML-KEM-768 + X25519 recipient for new staging backups. The commands here use age 1.4.0 on the VM and the offline recovery host. On Debian 13 the stable package is 1.2.1 and cannot handle this recipient. Install the upstream 1.4.0 release for the host architecture (or a compatible verified newer release), check its Sigsum proof using the project's instructions, and run `age --version` on both machines. The recovery host also needs `age-inspect` from that release. [age releases and verification](https://github.com/FiloSottile/age#installation) · [age 1.4.0](https://github.com/FiloSottile/age/releases/tag/v1.4.0) · [Debian 13 package](https://packages.debian.org/trixie/age)
+
+On the **offline recovery host**, create the staging recovery identity in encrypted custody. Run once in a new protected directory. For an existing approved PQ recipient, use its public file and verify access to its offline identity. Keep an independent recoverable copy of the identity under the custodian’s controls.
+
+```sh
+(
+  set -eu
+  umask 077
+  age-keygen -pq -o staging-backup.identity
+  age-keygen -y -o staging-backup.recipient staging-backup.identity
+)
+```
+
+Transfer only `staging-backup.recipient` to the VM and verify its contents against the custodian’s public copy over an independent channel. Set `recipients` to its path. The encryption block uses a single native `age1pq1…` public key. Keep the private identity offline and separate from the ciphertext and the VM. Apply the same recipient policy to every exported copy of the private settings, databases and provider volume. This protects backups independently of the TLS and Matrix encryption used by clients.
+
 ### Subject secret baseline
 
-Compose mounts its project-scoped `provider_private` volume at `/var/lib/did-login` in `op`. The file `subject.secret` contains 32 raw bytes. After first initialization, establish the baseline before admitting accounts. For an existing installation, do this at the next coordinated backup using the verified running generation. Record issuer, generation, backup identifier and date. Keep the check in an independent integrity-protected operator record, and the separate binary copy in offline encrypted custody with independent access.
+Compose mounts its project-scoped `provider_private` volume at `/var/lib/did-login` in `op`. The file `subject.secret` contains 32 raw bytes. After first initialization, establish the baseline before admitting accounts. For an existing installation, do this at the next coordinated backup using the verified running generation. Record issuer, generation, backup identifier and date. Record the active public signing key ID with `dc exec -T postgres psql -XAt -U postgres -d didlogin -c "SELECT kid FROM oidc_keys WHERE algorithm='RS256' AND state='active'"` for comparison on restore. Keep the check in an independent integrity-protected operator record, and the separate binary copy in offline encrypted custody with independent access.
 
 Run [Session setup](README.md#session-setup) on the protected VM. Set `manifest` to a new file in the independent record. Use the checker from the clean provider checkout. If that checkout predates the checker, the block below fetches the reviewed revision when needed and extracts only the script. This leaves the running provider and its checkout in place. If the fetch cannot supply the object, obtain that exact revision from the operator’s trusted repository mirror before recording the baseline.
 
@@ -80,26 +97,54 @@ issuer="https://op.$(cat "$STATE/server-name")"
 )
 ```
 
-Stream the same file directly into the operator's encrypted backup tool. For example, with `age` installed, an independent offline recipient and a new backup path, run the following in Bash with tracing off. Keep the recipient identity in offline custody.
+For the fresh Debian staging walkthrough, use a short maintenance window for a cold, coordinated backup. Run [Session setup](README.md#session-setup) in Bash. Set `backup` and `bundle_backup` to **new** files on protected backup storage outside the live state directory, and `recipients` to the verified public recipient file. Keep tracing off. This example uses the installed Compose containers to identify the actual PostgreSQL and provider volumes. It includes the three databases, provider keys, Synapse data, MAS settings, evaluation caller, render settings and server name. Preserve release source, image IDs and any separately managed Certbot lineage and renewal material with the recovery record; protect exported private TLS material to the same standard.
 
 ```bash
 (
   set -eu -o pipefail
   umask 077
   set -C
-  dc exec -T op cat /var/lib/did-login/subject.secret |
-    age -R "${recipients:?set the public recipients file}" > "${backup:?set the new encrypted backup path}"
+  . "$STATE/bundle/compose.env"
+  recipient=$(cat "${recipients:?set the verified public recipient file}")
+  case "$recipient" in age1pq1*) ;; *) echo 'Expected a native post-quantum age recipient.' >&2; exit 1 ;; esac
+  : "${backup:?set a new subject-secret backup path}" "${bundle_backup:?set a new deployment backup path}"
+  test "$backup" != "$bundle_backup" && test ! -e "$backup" && test ! -e "$bundle_backup" || exit 1
+  dc exec -T op cat /var/lib/did-login/subject.secret | age -r "$recipient" > "$backup"
+  pg=$(dc ps -q postgres)
+  op=$(dc ps -q op)
+  test -n "$pg" && test -n "$op" || exit 1
+  dc stop -t 120
+  test "$(docker inspect --format '{{.State.ExitCode}}' "$pg")" = 0
+  docker run --rm --network none --read-only --user 0:0 \
+    --volumes-from "$pg:ro" --volumes-from "$op:ro" \
+    --mount "type=bind,src=$STATE,dst=/state,readonly" --entrypoint tar "$POSTGRES_IMAGE" \
+    -cf - -C / var/lib/postgresql/data var/lib/did-login -C /state private bundle server-name |
+    age -r "$recipient" > "$bundle_backup"
+  dc up -d --wait
 )
 ```
 
-On the offline restore host retrieve the trusted manifest separately, set `issuer` and `checker`, and verify the decrypted backup through a pipe. On the isolated snapshot restore, point the Compose project and settings at the **restored** volume and verify it before starting did-login. For example:
+If the block fails, keep admission closed. Treat any partial output as unusable. If the services have stopped, restart them with `dc up -d --wait`, correct the problem and retry with new paths. Keep a complete encrypted copy off the VM.
+
+On an **isolated recovery host**, retrieve the trusted check independently. Set `manifest`, the exact `issuer`, the pinned `checker` script, `offline_identity` and the paths to the two ciphertexts. Use a new directory on encrypted recovery storage as `restore_dir`. This Linux example uses root to preserve the ownership and permissions of database and provider files.
 
 ```bash
 (
   set -eu -o pipefail
+  umask 077
+  mkdir -m 700 "${restore_dir:?set a new directory on encrypted recovery storage}"
+  for file in "$backup" "$bundle_backup"; do
+    age-inspect --json "$file" | python3 -c 'import json,sys; h=json.load(sys.stdin); sys.exit(0 if h["postquantum"]=="yes" and h["stanza_types"]==["mlkem768x25519"] else "Unexpected age recipient type")'
+  done
   age -d -i "$offline_identity" "$backup" | python3 "$checker" verify "$issuer" "$manifest"
+  age -d -i "$offline_identity" "$bundle_backup" |
+    sudo tar --extract --numeric-owner --preserve-permissions --file=- --directory "$restore_dir"
+  sudo cat "$restore_dir/var/lib/did-login/subject.secret" |
+    python3 "$checker" verify "$issuer" "$manifest"
 )
 ```
+
+Require two successful checker results and successful decryption of the entire archive. On a separate, isolated Docker host, restore `private`, `bundle` and `server-name` at the original state path and restore the contents of `var/lib/postgresql/data` and `var/lib/did-login` into that recovery project’s empty `pgdata` and `provider_private` volumes. Preserve numeric ownership, use the recorded release, image and TLS/source paths, and keep external delivery and public traffic disabled. Start the recovered services, check database readiness, discovery, the recorded public signing key and MAS registration. For an existing installation also verify a known account’s exact Matrix user and device. For another snapshot method, check the restored volume before starting did-login:
 
 ```bash
 (
@@ -110,4 +155,4 @@ On the offline restore host retrieve the trusted manifest separately, set `issue
 )
 ```
 
-Require both checks to pass. On mismatch stop issuance and locate the matching generation. Keep the original manifest. Restore the coordinated databases and other secrets and verify a known account's exact service subject and Matrix user in isolation.
+If a check fails, keep admission closed and locate the correct generation. Retain the original manifest. Record the verified generation, release, backup IDs and restore result, then remove temporary decrypted data from encrypted recovery storage according to the operator’s custody procedure.

@@ -33,6 +33,8 @@ use url::Url;
 
 mod consent;
 mod oauth;
+mod rooms;
+pub use rooms::{RoomEncryption, RoomMember, RoomMembership, RoomSummary};
 mod setup;
 mod verification;
 pub use tokio_util::sync::CancellationToken;
@@ -78,6 +80,13 @@ pub enum Error {
     VerifiedUserChangedIdentity,
     #[error("Matrix room unavailable")]
     Room,
+    #[error("Room creation outcome unknown; sync before choosing a room")]
+    RoomCreationUncertain {
+        http_status: Option<u16>,
+        matrix_code: Option<String>,
+    },
+    #[error("Joined room with confirmed encryption required")]
+    RoomEncryptionRequired,
 }
 impl Error {
     /// Machine-readable facts for authentication failures, including automatic session renewal.
@@ -104,7 +113,9 @@ impl Error {
             | Self::Verification
             | Self::VerificationRequest(_)
             | Self::VerifiedUserChangedIdentity
-            | Self::Room => return None,
+            | Self::Room
+            | Self::RoomCreationUncertain { .. }
+            | Self::RoomEncryptionRequired => return None,
         };
         Some(SignInFailure::local(kind))
     }
@@ -630,7 +641,12 @@ impl Chat {
     pub async fn join(&self, room: &str) -> Result<()> {
         let id = RoomId::parse(room).map_err(|_| Error::Invalid)?;
         self.with_client(async |c| {
-            c.join_room_by_id(&id).await?;
+            if !c
+                .get_room(&id)
+                .is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined)
+            {
+                c.join_room_by_id(&id).await?;
+            }
             Ok(())
         })
         .await
@@ -638,10 +654,11 @@ impl Chat {
     pub async fn send_text(&self, room: &str, body: &str) -> Result<String> {
         let id = RoomId::parse(room).map_err(|_| Error::Invalid)?;
         self.with_client(async |c| {
-            let result = c
-                .get_room(&id)
-                .ok_or(Error::Room)?
-                .send(RoomMessageEventContent::text_plain(body))
+            let room = c.get_room(&id).ok_or(Error::Room)?;
+            if room.state() != matrix_sdk::RoomState::Joined || !room.latest_encryption_state().await?.is_encrypted() {
+                return Err(Error::RoomEncryptionRequired);
+            }
+            let result = room.send(RoomMessageEventContent::text_plain(body))
                 .await.map_err(|error|match &error{
                     matrix_sdk::Error::OlmError(e) if matches!(&**e,matrix_sdk_crypto::OlmError::SessionRecipientCollectionError(matrix_sdk_crypto::SessionRecipientCollectionError::VerifiedUserChangedIdentity(_)))=>Error::VerifiedUserChangedIdentity,
                     _=>Error::Matrix(error)

@@ -53,6 +53,14 @@ An unrecognized exception escaping either callback also reaches the app as `.sig
 4. Until verification completes, the app shows the agent as unverified and sends it no control messages. If the agent's master key later changes, the app returns to that state until the owner verifies again (MVP §8.3).
 5. "Add agent" for an agent account that is already connected reuses the existing connection. An owner has at most one connection per agent account, and the agent adding a device does not create another (MVP §8.2).
 
+### Rooms on the phone
+
+Use the [native room methods](../../packages/native.md#room-state-and-uncertain-operations) to populate Chats after sync and relaunch. Merge bookmarks by the full Matrix room ID. Display the SDK room name and member names, keeping exact user IDs for verification. Keep cached history and device stores during reconciliation. A failed or incomplete state read must not erase bookmarks.
+
+Persist the peer and operation ID before submitting a create. Use the same operation ID after a timeout, cancellation or relaunch. An accepted invitation retains its room ID. Enable Send for the joined recipient as soon as Rust confirms encryption, including before the creator sends. Replace the old first-inbound-message check. Keep `sendText` as the outbound path.
+
+For a staging build, produce the Swift wrapper and XCFramework together from the reviewed did-chat revision with `scripts/package-native apple` and the pinned did-root-auth checkout. Update the app and notification extension together with those artifacts and record their hashes. Use a development build on two phones. Verify B sees A’s exact room ID, joins it, sends first, receives A’s reply and can reopen it after both apps relaunch. For an ambiguous attempt, capture the operation stage, membership, encryption state and any HTTP status/Matrix error code. Preserve both entries if the devices independently created two rooms.
+
 ## 4. Push
 
 Sygnal holds the app's Apple push credentials and is run by the app's publisher (MVP §10.4). The app registers a standard Matrix pusher pointing at it.

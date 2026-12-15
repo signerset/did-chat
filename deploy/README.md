@@ -10,18 +10,18 @@ Back up the three PostgreSQL databases, provider-private volume (subject generat
 
 The [secrets inventory and rotation procedures](secrets.md) cover the homeserver, provider, decision service and app-operated push gateway.
 
-Issuer invitations are for staging and tests only. Production signup requires a positive AuthZEN decision for each new account. Operators can provision evaluation from the start or [switch an existing installation to decision-based signup](#switch-to-decision-based-signup). That switch is one-way.
+Fresh staging uses the production signup flow. From the first request, did-login consults the operator’s AuthZEN decision service for every new account. The [issuer-invitation test](#optional-issuer-mode-test) is a separate fixture. Existing installations have their own [upgrade procedure](#upgrade-a-running-homeserver) and [one-way admission switch](#switch-to-decision-based-signup).
 
 ## Start a staging homeserver on Debian
 
-Use this walkthrough for a single homeserver with test accounts. Stock MAS still fails production requirements I1-19 and I1-23. The commands assume Debian, a local Docker Engine, and a deployment user who can use Docker **without sudo**. [Stock MAS results](../docs/research/i1-stock-mas.md)
+Use a fresh VM or isolated Docker host, a staging-only server identity and clean client profiles. Arrange an authorized staging decision endpoint, a client that can sign up without an invitation, and an offline backup custodian. Keep the decision policy closed to new DIDs until the backup has been restored and checked in step 5. Stock MAS still fails production requirements I1-19 and I1-23. The commands assume Debian, a local Docker Engine, and a deployment user who can use Docker **without sudo**. [Stock MAS results](../docs/research/i1-stock-mas.md)
 
-**Before starting**, check the tools, daemon access and available build space as the deployment user. Run the parenthesized blocks as written. An error stops the block and leaves the SSH shell open.
+Install the [backup tools and prepare the offline recipient](secrets.md#post-quantum-backup-recipient) before provisioning. **Before starting**, check the tools, daemon access and available build space as the deployment user. Run the parenthesized blocks as written. An error stops the block and leaves the SSH shell open.
 
 ```sh
 (
   set -eu
-  for tool in docker python3 openssl git curl certbot; do
+  for tool in docker python3 openssl git curl certbot age; do
     command -v "$tool" || { echo "Install $tool before continuing." >&2; exit 1; }
   done
   docker info --format 'Docker Engine {{.ServerVersion}}' ||
@@ -36,6 +36,7 @@ Use this walkthrough for a single homeserver with test accounts. Stock MAS still
     "OpenSSL 3."*) ;;
     *) echo 'Install OpenSSL 3 before continuing.' >&2; exit 1 ;;
   esac
+  age --version
   certbot --version
   free -h
   df -h /var/lib
@@ -46,7 +47,7 @@ Use this walkthrough for a single homeserver with test accounts. Stock MAS still
 
 Use Compose v2 with `up --wait`, Buildx, Python 3 and OpenSSL 3. If access is managed through the `docker` group, an administrator grants membership and the user starts a new login session. Ensure Docker starts at boot (`systemctl is-enabled docker` on a standard Debian Engine installation).
 
-A staging VM with **2 vCPUs, 4 GB of RAM and 4 GB of swap** successfully built both did-login (step 2) and the standalone test client (step 5). Build one image at a time. For a cold build on a small VM, budget about 30 GiB free on Docker's filesystem and an hour or more as planning estimates. Peak memory use, disk use and elapsed build time are still unmeasured. Check the filesystem containing the Docker data directory if it is on a separate mount. A persistent terminal session such as `tmux` lets you reconnect to a running build.
+A staging VM with **2 vCPUs, 4 GB of RAM and 4 GB of swap** successfully built both did-login (step 2) and the standalone issuer-test client. Build one image at a time. For a cold build on a small VM, budget about 30 GiB free on Docker's filesystem and an hour or more as planning estimates. Peak memory use, disk use and elapsed build time are still unmeasured. Check the filesystem containing the Docker data directory if it is on a separate mount. A persistent terminal session such as `tmux` lets you reconnect to a running build.
 
 With read access to both repositories, install the checkouts once. Select the did-chat release you intend to run before checking out its pinned provider revision.
 
@@ -71,24 +72,22 @@ dc() { docker compose -p did-chat --env-file "$STATE/bundle/compose.env" -f /opt
 
 ### 1. Choose the identity, storage and certificate
 
-The permanent server name appears in every Matrix user ID. Point that name and its `matrix.`, `mas.` and `op.` names to the VM and allow inbound TCP 443. On a fresh install, enter the actual bare server name at the prompt. The block saves it for later sessions. For an existing installation it can recover the name from the rendered environment.
+The permanent server name appears in every Matrix user ID. Point that name and its `matrix.`, `mas.` and `op.` names to the staging VM and allow inbound TCP 443. Run this block **once for a new installation**. It checks the state directory, project containers and volumes before writing anything. If a prior installation is present, use a clean host for this run. Preserve the old instance separately if you need it for an upgrade rehearsal. Use distinct DNS names if both will be reachable. Reusing a staging name for a fresh installation requires an approved cutover with the old server isolated and fresh client profiles. After a disconnect, resume the current installation at its last completed step.
 
 ```sh
 (
   set -eu
-  sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$STATE"
-  if [ ! -s "$STATE/server-name" ]; then
-    if [ -f "$STATE/bundle/compose.env" ]; then
-      . "$STATE/bundle/compose.env"
-      site=$SERVER_NAME
-    else
-      printf 'Permanent Matrix server DNS name: '
-      read -r site
-    fi
-    python3 -c 'import re,sys; s=sys.argv[1]; sys.exit(0 if len(s)<=253 and "." in s and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x) for x in s.split(".")) else "Invalid bare DNS name")' "$site"
-    printf '%s\n' "$site" > "$STATE/server-name"
+  projects=$(docker ps -aq --filter label=com.docker.compose.project=did-chat)
+  volumes=$(docker volume ls -q)
+  if [ -e "$STATE" ] || [ -n "$projects" ] || printf '%s\n' "$volumes" | grep -Eq '^did-chat_(pgdata|provider_private)$'; then
+    echo 'Existing deployment state found. Use a clean staging host.' >&2
+    exit 1
   fi
-  cat "$STATE/server-name"
+  printf 'Permanent staging Matrix server DNS name: '
+  IFS= read -r site
+  python3 -c 'import re,sys; s=sys.argv[1]; sys.exit(0 if len(s)<=253 and "." in s and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x) for x in s.split(".")) else "Invalid bare DNS name")' "$site"
+  sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$STATE"
+  printf '%s\n' "$site" > "$STATE/server-name"
 )
 ```
 
@@ -156,17 +155,34 @@ Mirror the other pinned images too. Supply the saved reference to the deployment
 
 ### 3. Prepare credentials once, then render
 
-Preparation creates the deployment policy, PostgreSQL passwords, Synapse and MAS settings, MAS keys, shared service secrets, provider operator credential, and MAS registration. Synapse creates its signing key in persistent data at startup. Back up the private directory and service volumes together. If preparation already succeeded, resume with the render block.
+On the staging VM, generate a dedicated Ed25519 caller key and prepare the evaluation profile. Use the exact HTTPS endpoint supplied by the decision-service operator. For a private decision-service CA, enter the path to its verified PEM root at the second prompt. A blank answer uses system trust roots.
 
 ```sh
-deploy/operator prepare --private-settings "$STATE/private" --server-name "$(cat "$STATE/server-name")" --test-accounts 25
+(
+  set -eu
+  umask 077
+  test ! -e "$STATE/private" || { echo 'Settings already exist. Resume with the saved caller and settings.' >&2; exit 1; }
+  printf 'Exact staging AuthZEN evaluation URL: '
+  IFS= read -r url
+  printf 'Decision-service CA file (press Return for public TLS): '
+  IFS= read -r ca
+  key=$(mktemp "$STATE/caller.XXXXXX")
+  trap 'rm -f "$key"' EXIT
+  openssl genpkey -algorithm ED25519 -out "$key"
+  set -- --evaluation-url "$url" --caller-key "$key"
+  if [ -n "$ca" ]; then set -- "$@" --evaluation-ca "$ca"; fi
+  deploy/operator prepare --private-settings "$STATE/private" --server-name "$(cat "$STATE/server-name")" "$@" > "$STATE/evaluation-caller.txt"
+  cat "$STATE/evaluation-caller.txt"
+)
 ```
+
+Register the **public caller DID** in `$STATE/evaluation-caller.txt` with the decision-service operator for action `signup`, resource type `siwk-provider` and resource ID `https://op.<server-name>` at that exact endpoint. This authorizes did-login to ask for decisions. Eligibility of each applicant’s signup DID is a separate policy decision. The caller’s private key stays in `$STATE/private/evaluation/caller.pem`. On reconnect, reuse the saved settings and public DID.
+
+Preparation generates new staging database passwords, MAS encryption and signing keys, service secrets and the provider operator credential. Synapse and did-login initialize their own signing keys and did-login’s subject secret in fresh storage. Keep these credentials specific to this installation.
 
 The operator-owned `$STATE/private/render-policy.json` holds the backend subnet, trusted proxy CIDRs, all three ingress limits, federation members, retention window and purge interval. Review it before the first render and back it up with the private settings. Each value is a JSON string. Empty strings mean no trusted proxies, no federation members, or the Synapse default purge schedule, respectively. The [default policy](render-policy.default.json) lists all eight settings. For a new installation with manually prepared private settings, copy that file into the private directory as `render-policy.json` with mode 0600, then edit it.
 
 Edit the file for deliberate policy changes and re-render. The ordinary render command also accepts explicitly set policy environment variables, validates them and saves the changed values. Unsetting a variable in the shell preserves its saved value. The upgrade command below uses `--saved-policy` to reject conflicting shell values.
-
-This staging issuer can admit up to 25 accounts. Its Ed25519 private key stays outside every service mount. For an independently managed **staging or test** issuer, use `--trusted-issuers /secure/issuers.json` in place of `--test-accounts`. Obtain the public key and issuer identifier from the authority that signs admission JWTs, agree its key ID and quota, and supply a JSON array with `issuer`, `kid`, `alg` (`EdDSA` or `ES256`), `public_pem` and positive `limit`. The authority keeps its signing key. For a fresh production configuration, use `prepare --evaluation-url` and the [decision-service registration procedure](#switch-to-decision-based-signup).
 
 ```sh
 (
@@ -204,83 +220,18 @@ Initialization defaults to Compose project `did-chat`. For a different project, 
 
 ### 5. Test sign-in, encrypted messaging and logout
 
-Before admitting the first account, take the coordinated backup and [record the subject-secret baseline](secrets.md#subject-secret-baseline).
+#### Verify recovery before opening signup
 
-This two-account test requires issuer-mode staging or test accounts. For evaluation, use the [decision-based signup checks](#switch-to-decision-based-signup). For the issuer test, use a workstation on another network to exercise the same public path as an app, or use the VM if its network routes traffic back to its public address. Both paths use the same client, public CA roots and two single-use invitations. Each invitation expires four minutes after issuance. Build the client before issuing either invitation. With an independent test issuer, pipe two fresh JWTs from that issuer to the client instead.
+Confirm `dc exec -T op printenv DID_LOGIN_SIGNUP_MODES` prints exactly `evaluation`. Keep signup closed at the decision service. Follow the [subject-secret baseline and post-quantum restore procedure](secrets.md#subject-secret-baseline) for this new generation. Record the independent check, encrypt the separate secret copy and coordinated deployment backup, and verify both on an isolated restore. Proceed when both checks pass and the restored deployment can start with its saved settings. Record the backup IDs and result without recording secrets.
 
-#### From another network
+#### Verify AuthZEN onboarding
 
-The workstation needs Git, Python 3, Docker with Buildx, and SSH access as the VM’s deployment user. Start in a dedicated, clean did-chat checkout with a clean did-root-auth checkout beside it at `../did-root-auth`. The block selects the VM checkout’s release and its pinned provider on the workstation. Run it after the VM is serving that release. A local Docker builder can build and run the client on an arm64 Mac.
+From outside the VM, use the intended application or agent with a fresh staging profile. Its signed signup must omit `admission`. The standalone `check-homeserver` client consumes issuer invitations and belongs to the [separate issuer test](#optional-issuer-mode-test). If the intended client only accepts invitations or its eligibility-registration flow is unavailable, record that client as blocked and keep evaluation enabled.
 
-```sh
-(
-  set -eu
-  printf 'Deployment SSH destination (user@host or SSH alias): '
-  IFS= read -r host
-  release=$(ssh -nT "$host" 'git -C /opt/did-chat rev-parse HEAD')
-  site=$(ssh -nT "$host" '. /var/lib/did-chat-bundle/bundle/compose.env && printf "%s\n" "$SERVER_NAME"')
-  for repo in . ../did-root-auth; do
-    changes=$(git -C "$repo" status --porcelain)
-    [ -z "$changes" ] || { echo "Use a clean checkout at $repo." >&2; exit 1; }
-    git -C "$repo" fetch origin
-  done
-  git checkout --detach "$release"
-  git -C ../did-root-auth checkout --detach "$(cat deploy/did-root-auth.rev)"
-  deploy/check-public "$site"
-  docker buildx build --load --build-context provider=../did-root-auth -f deploy/check-client.Dockerfile -t "did-chat-check:$release" .
-  ssh -nT "$host" '
-    set -eu
-    . /var/lib/did-chat-bundle/bundle/compose.env
-    /opt/did-chat/deploy/operator invite --private-settings "$PRIVATE_SETTINGS"
-    /opt/did-chat/deploy/operator invite --private-settings "$PRIVATE_SETTINGS"
-  ' | docker run --rm -i "did-chat-check:$release" "$site"
-)
-```
-
-SSH streams both invitations from the VM into the client’s standard input. The admission key stays on the VM. For a native build, pipe the same SSH output to `target/debug/examples/check-homeserver "$site"`. An earlier client build can also test compatibility across an upgrade. Record the did-chat and did-root-auth revisions for the client and server separately. To retry after expiration, use fresh invitations.
-
-#### From the VM
-
-Run [Session setup](#session-setup) in a fresh SSH session. Use the provider checkout from step 2. This block takes the server name and private directory from the running deployment’s rendered settings.
-
-```sh
-(
-  set -eu
-  . "$STATE/bundle/compose.env"
-  docker buildx build --load --build-context provider=/opt/did-root-auth -f deploy/check-client.Dockerfile -t did-chat-check:local .
-  { deploy/operator invite --private-settings "$PRIVATE_SETTINGS" && deploy/operator invite --private-settings "$PRIVATE_SETTINGS"; } |
-    docker run --rm -i did-chat-check:local "$SERVER_NAME"
-)
-```
-
-#### Expected result
-
-From either location, a successful test prints both lines and exits zero.
-
-```text
-Two accounts signed in and the recipient decrypted the sender's message.
-After key removal, MAS rejected the retained refresh token with invalid_grant.
-```
-
-The client also checks that Synapse stored the encrypted event and that the refresh token worked before key removal. It keeps the latest token after each rotation. This completes the hosted sign-in test. Both accounts persist and count toward the issuer quota. The container discards its temporary device keys on exit.
-
-#### Issue a staging invitation for a phone
-
-For first signup on an issuer-mode staging server, prepare the messaging key in the native app and copy the full public `did:jwk:` it displays. Preserve its case. On the VM, run [Session setup](#session-setup), then paste the DID when prompted. This command uses the local issuer created by `deploy/operator prepare --test-accounts`.
-
-```sh
-(
-  set -eu
-  . "$STATE/bundle/compose.env"
-  printf 'Signup DID displayed by the app: '
-  IFS= read -r signup_did
-  deploy/operator invite --private-settings "$PRIVATE_SETTINGS" --subject "$signup_did"
-)
-```
-
-Give the printed JWT privately to the tester. Paste it into the app’s staging invitation field and submit within four minutes. The signed `sub` claim binds the invitation to that exact key. If the token expires, issue a fresh one for the same DID. A returning account uses **Resume** with its existing key and store.
-
-If an independent issuer manages admission, ask it to set `sub` to the same public DID. The standalone two-account check above generates its keys after it reads the invitations, so its commands omit `--subject` and issue single-use tokens without that claim.
+1. Submit a signed signup for a fresh DID the decision service denies. Confirm `403 signup_closed` and no account created. For an agent that automatically retries, cancel that attempt while the DID is still denied.
+2. Use the intended onboarding flow for two eligible test identities, each with its own new signup DID. Confirm the real decision service approves each DID for this issuer, both signups complete and the clients receive distinct Matrix user IDs. Exchange a message in an encrypted room and confirm the recipient decrypts it.
+3. With a disposable enrollment, verify its MAS refresh token works, remove the enrollment through another authorized key and confirm the latest retained refresh token gets `invalid_grant` after logout delivery. The other account should still sync. Record the client and server revisions and sanitized results.
+4. Keep a working test account, its device store and the encrypted room for the **next** release. Record its full Matrix user and device IDs. A later upgrade rehearsal checks that the same device can sign in and read the earlier message. Fresh provisioning ends independently of that rehearsal.
 
 ### 6. Install and test the renewal hook
 
@@ -319,7 +270,95 @@ All five homeserver services use Docker's `unless-stopped` restart policy. After
 
 The same Compose file defines every homeserver service. Only the reverse proxy publishes a port. The deployment publishes matching source at `/source/manifest.json` and the archive paths listed there. Before using the separate app-side `deploy/sygnal.yaml`, render the app-specific settings shown in `sygnal-config.json.example` to `$PUSH_SETTINGS/sygnal.json` and provision the APNs key in that directory. The app-side operator supplies TLS termination for Sygnal's loopback listener.
 
+## Optional issuer-mode test
+
+Use this profile on a separate test installation or an existing issuer-mode staging server. For a new issuer fixture, substitute the following preparation for step 3’s evaluation setup and continue with the ordinary render and initialization. Establish and verify its own backup before admitting test accounts.
+
+```sh
+deploy/operator prepare --private-settings "$STATE/private" --server-name "$(cat "$STATE/server-name")" --test-accounts 25
+```
+
+This staging issuer can admit up to 25 accounts. Its Ed25519 private key stays outside every service mount. For an independently managed **staging or test** issuer, use `--trusted-issuers /secure/issuers.json` in place of `--test-accounts`. Obtain the public key and issuer identifier from the authority that signs admission JWTs, agree its key ID and quota, and supply a JSON array with `issuer`, `kid`, `alg` (`EdDSA` or `ES256`), `public_pem` and positive `limit`. The authority keeps its signing key.
+
+This two-account test requires issuer-mode staging or test accounts. For the issuer test, use a workstation on another network to exercise the same public path as an app, or use the VM if its network routes traffic back to its public address. Both paths use the same client, public CA roots and two single-use invitations. Each invitation expires four minutes after issuance. Build the client before issuing either invitation. With an independent test issuer, pipe two fresh JWTs from that issuer to the client instead.
+
+### From another network
+
+The workstation needs Git, Python 3, Docker with Buildx, and SSH access as the VM’s deployment user. Start in a dedicated, clean did-chat checkout with a clean did-root-auth checkout beside it at `../did-root-auth`. The block selects the VM checkout’s release and its pinned provider on the workstation. Run it after the VM is serving that release. A local Docker builder can build and run the client on an arm64 Mac.
+
+```sh
+(
+  set -eu
+  printf 'Deployment SSH destination (user@host or SSH alias): '
+  IFS= read -r host
+  release=$(ssh -nT "$host" 'git -C /opt/did-chat rev-parse HEAD')
+  site=$(ssh -nT "$host" '. /var/lib/did-chat-bundle/bundle/compose.env && printf "%s\n" "$SERVER_NAME"')
+  for repo in . ../did-root-auth; do
+    changes=$(git -C "$repo" status --porcelain)
+    [ -z "$changes" ] || { echo "Use a clean checkout at $repo." >&2; exit 1; }
+    git -C "$repo" fetch origin
+  done
+  git checkout --detach "$release"
+  git -C ../did-root-auth checkout --detach "$(cat deploy/did-root-auth.rev)"
+  deploy/check-public "$site"
+  docker buildx build --load --build-context provider=../did-root-auth -f deploy/check-client.Dockerfile -t "did-chat-check:$release" .
+  ssh -nT "$host" '
+    set -eu
+    . /var/lib/did-chat-bundle/bundle/compose.env
+    /opt/did-chat/deploy/operator invite --private-settings "$PRIVATE_SETTINGS"
+    /opt/did-chat/deploy/operator invite --private-settings "$PRIVATE_SETTINGS"
+  ' | docker run --rm -i "did-chat-check:$release" "$site"
+)
+```
+
+SSH streams both invitations from the VM into the client’s standard input. The admission key stays on the VM. For a native build, pipe the same SSH output to `target/debug/examples/check-homeserver "$site"`. An earlier client build can also test compatibility across an upgrade. Record the did-chat and did-root-auth revisions for the client and server separately. To retry after expiration, use fresh invitations.
+
+### From the VM
+
+Run [Session setup](#session-setup) in a fresh SSH session. Use the provider checkout from step 2. This block takes the server name and private directory from the running deployment’s rendered settings.
+
+```sh
+(
+  set -eu
+  . "$STATE/bundle/compose.env"
+  docker buildx build --load --build-context provider=/opt/did-root-auth -f deploy/check-client.Dockerfile -t did-chat-check:local .
+  { deploy/operator invite --private-settings "$PRIVATE_SETTINGS" && deploy/operator invite --private-settings "$PRIVATE_SETTINGS"; } |
+    docker run --rm -i did-chat-check:local "$SERVER_NAME"
+)
+```
+
+### Expected result
+
+From either location, a successful test prints both lines and exits zero.
+
+```text
+Two accounts signed in and the recipient decrypted the sender's message.
+After key removal, MAS rejected the retained refresh token with invalid_grant.
+```
+
+The client also checks that Synapse stored the encrypted event and that the refresh token worked before key removal. It keeps the latest token after each rotation. This completes the hosted sign-in test. Both accounts persist and count toward the issuer quota. The container discards its temporary device keys on exit.
+
+### Issue a staging invitation for a phone
+
+For first signup on an issuer-mode staging server, prepare the messaging key in the native app and copy the full public `did:jwk:` it displays. Preserve its case. On the VM, run [Session setup](#session-setup), then paste the DID when prompted. This command uses the local issuer created by `deploy/operator prepare --test-accounts`.
+
+```sh
+(
+  set -eu
+  . "$STATE/bundle/compose.env"
+  printf 'Signup DID displayed by the app: '
+  IFS= read -r signup_did
+  deploy/operator invite --private-settings "$PRIVATE_SETTINGS" --subject "$signup_did"
+)
+```
+
+Give the printed JWT privately to the tester. Paste it into the app’s staging invitation field and submit within four minutes. The signed `sub` claim binds the invitation to that exact key. If the token expires, issue a fresh one for the same DID. A returning account uses **Resume** with its existing key and store.
+
+If an independent issuer manages admission, ask it to set `sub` to the same public DID. The standalone two-account check above generates its keys after it reads the invitations, so its commands omit `--subject` and issue single-use tokens without that claim.
+
 ## Upgrade a running homeserver
+
+For a rehearsal, use an isolated copy of an existing installation with a known account, device store and room. At the end, verify that the original device can read its pre-upgrade message.
 
 Open a fresh SSH session as the original deployment user and run [Session setup](#session-setup). Schedule a short service interruption. Record the running did-chat revision and provider image ID, retain the release’s source archives for its recipients, and take the coordinated backup described above, including the existing private and rendered settings. Keep the same Compose project, server name, databases and volumes. Use the existing admission and signing keys throughout the upgrade.
 
@@ -395,13 +434,13 @@ dc exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 \
 )
 ```
 
-Use an existing enrollment to verify sign-in returns the same full Matrix user ID with its device store intact. With issuer admission, run the [external workstation test](#from-another-network) for encrypted delivery and logout. With evaluation, use the registered decision service and the checks below. At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
+Use an existing enrollment to verify sign-in returns the same full Matrix user ID with its device store intact. With issuer admission, run the [external workstation test](#from-another-network) for encrypted delivery and logout. With evaluation, run the [AuthZEN onboarding checks](#verify-authzen-onboarding) with the registered staging decision service. At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
 
 ## Switch to decision-based signup
 
 **Before switching, confirm which clients can create a new account.** On an isolated evaluation deployment, exercise every app and agent type you intend to admit with a new test DID and its intended policy. Each client must be able to sign a signup with `admission` omitted, and the decision service must recognize and approve its DID. Include a denied DID. A client that always sends an invitation receives HTTP 403 `admission_invalid`, even with an unexpired invitation. If a required client can only use invitations, keep the installation on staging until its evaluation flow works.
 
-**The switch is one-way.** Once the provider runs evaluation, outstanding invitations cannot admit an account and step 5’s invitation-based two-account check stops working. A missing saved evaluation configuration stops a re-render and must be restored. Existing enrollments keep their account, Matrix user and device. A decision-service outage prevents new signups and existing users can still sign in.
+**The switch is one-way.** Once the provider runs evaluation, outstanding invitations cannot admit an account and the optional invitation-based two-account check stops working. A missing saved evaluation configuration stops a re-render and must be restored. Existing enrollments keep their account, Matrix user and device. A decision-service outage prevents new signups and existing users can still sign in.
 
 For an existing installation, complete the [upgrade](#upgrade-a-running-homeserver), including the provider role budget, using this release’s `deploy/did-root-auth.rev`. Keep the server name, project, volumes and roles. Record an existing test account’s Matrix user and device ID and verify its sign-in before cutover.
 
@@ -413,7 +452,7 @@ deploy/operator configure-evaluation --private-settings "$STATE/private" \
   --caller-key /secure/operator/caller.pem
 ```
 
-For a fresh installation, run step 3’s `deploy/operator prepare` with the same evaluation arguments in place of `--test-accounts 25`. For a private decision-service CA add `--evaluation-ca /secure/operator/decision-root.pem`. Public certificates use the provider’s system trust roots. Both commands save the settings and key in `$STATE/private/evaluation/` and print the caller’s public DID. At this point the local invitation helper stops issuing tokens. Register the caller DID with the decision operator for action `signup`, resource type `siwk-provider` and resource ID `https://op.<server-name>` at the exact endpoint. Back up the settings and key before rendering. On a fresh installation, render in step 3 and initialize in step 4, record the subject-secret baseline and run the evaluation checks below.
+For a private decision-service CA add `--evaluation-ca /secure/operator/decision-root.pem`. The command saves the settings in `$STATE/private/evaluation/` and prints the public caller DID. Register it for the exact issuer, endpoint and signup action as in step 3. The invitation helper stops issuing at this point. Back up the settings and key before applying the switch.
 
 For an **existing** installation, apply the switch with the release’s image and TLS profile. The walkthrough’s Certbot/local-image profile uses:
 
@@ -431,7 +470,7 @@ For an **existing** installation, apply the switch with the release’s image an
 )
 ```
 
-**Verify evaluation from another network.** On an upgraded installation, first sign in with the existing account and check its recorded Matrix user and device. With the decision operator, deny one fresh test DID and approve two others using the intended clients. Submit signed signups without an invitation. Verify the denial creates no account, the approved accounts can exchange an encrypted message, and removing one enrollment causes MAS to reject its retained refresh token while the other account still works. During an authorized outage test, verify refusal of a new signup and continued sign-in for an enrolled account. Switching admission alone requires no staging reset.
+**Verify evaluation from another network.** First sign in with the existing account and check its recorded Matrix user and device. Then run the [AuthZEN onboarding, messaging and logout checks](#verify-authzen-onboarding) with new test DIDs. During an authorized outage test, verify refusal of a new signup and continued sign-in for an enrolled account. Switching admission alone requires no staging reset.
 
 The renderer reuses the saved decision URL, caller key and CA choice on subsequent upgrades. To rotate the caller, register the replacement public DID, install the new PKCS#8 file as `evaluation/caller.pem` with mode 0444 inside the operator-only directory, then re-render and recreate `op` before withdrawing the old trust. Only did-login mounts the evaluation files, read-only.
 
