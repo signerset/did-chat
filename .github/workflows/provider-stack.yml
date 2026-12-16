@@ -1,0 +1,50 @@
+name: Provider stack acceptance
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/workflows/provider-stack.yml'
+      - 'checks/H1/**'
+      - 'checks/I2/**'
+      - 'deploy/local/**'
+      - 'deploy/did-root-auth.rev'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    name: H1 and I2
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: did-chat
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          path: did-chat
+      - name: Read provider pin
+        id: provider
+        run: echo "revision=$(cat deploy/did-root-auth.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: signerset/did-root-auth
+          ref: ${{ steps.provider.outputs.revision }}
+          token: ${{ secrets.DID_ROOT_AUTH_READ_TOKEN || github.token }}
+          persist-credentials: false
+          path: did-root-auth
+      - name: Record tested revisions
+        run: |
+          provider=$(git -C ../did-root-auth rev-parse HEAD)
+          test "$provider" = "$(cat deploy/did-root-auth.rev)"
+          printf 'did-chat `%s` and did-root-auth `%s`\n' "$(git rev-parse HEAD)" "$provider" >> "$GITHUB_STEP_SUMMARY"
+      - name: H1 and I2 unit regressions
+        run: |
+          scripts/check unit --phase H1
+          scripts/check unit --phase I2
+      - name: H1 stack acceptance
+        run: scripts/check stack --phase H1
+      - name: I2 stack acceptance
+        run: scripts/check stack --phase I2

@@ -133,6 +133,10 @@ if args.action in ("up","prepare","image"):
         finally:
             if temp.exists():
                 shutil.rmtree(temp)
+    if not args.feasibility:
+        # did-login runs as UID 65532 and mounts this public certificate as a
+        # single file. The fixture directory and private keys stay owner-only.
+        (state / "mas/ca.pem").chmod(0o444)
     if args.action == "prepare":
         raise SystemExit(0)
     if args.feasibility:

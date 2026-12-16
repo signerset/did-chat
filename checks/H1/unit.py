@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 
+subprocess.run([sys.executable, "checks/H1/test_startup.py"], check=True)
 subprocess.run(["cargo", "test", "--locked", "-p", "did-chat-core", "-p", "did-chat-ffi", "--lib"], check=True)
 
 

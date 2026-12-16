@@ -5,6 +5,7 @@ import secrets
 import socket
 import subprocess
 import time
+from diagnostics import report
 
 instance = "h1-" + secrets.token_hex(4)
 state = Path(".local/oidc-" + instance).resolve()
@@ -64,8 +65,8 @@ try:
     client = ["cargo", "test", "--locked", "-p", "did-chat-core", "--test", "matrix", "--", "--ignored", "--exact"]
     check_isolation([*client, "returning_users_during_admission", "--nocapture"])
     run(*client, "agent_setup_retries_cancels_and_resumes", "--nocapture")
-except subprocess.CalledProcessError:
-    subprocess.run([*compose, "logs", "--tail", "12", "evaluator"], env=env)
+except Exception:
+    report(compose, env)
     raise
 finally:
     run("deploy/local/stack", "clean")

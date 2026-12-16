@@ -291,6 +291,12 @@ A client never switches profiles on error. Keep production blocked until the sel
 
 **Exit.** Close H3 only when both controls pass the I1 settings and upgrade suite and real-provider I2 checks. Record the production interval, measured worst case including cache delay, and emergency-lock timing separately.
 
+### Linux provider startup, 2026-12-15
+
+The [hosted Ubuntu run at `544cffe`](https://github.com/signerset/did-chat/actions/runs/49690448369/job/153062510182) failed during stack startup. Its pre-cleanup output did not identify the provider error. Using that revision, provider `d273590f80c4dfb7f217eba7702036a2455de678` and the generated fixture on a native Linux filesystem reproduced the exit. PostgreSQL was healthy. The provider exited 1 with `OOMKilled=false` and logged `cannot read logout CA`. Its UID was 65532 and the public CA was owned by UID 1001 with mode 0600. Changing only that file to 0444 let the same stack start and pass provider discovery. Returning it to 0600 reproduced the error. Preparing the existing fixture repaired the mode and discovery passed again.
+
+H1 now reports sanitized provider and dependency diagnostics before teardown. `scripts/check unit --phase H1` passed two startup regressions and eight Rust tests. `scripts/check unit --phase I2` passed four manifest regressions. The two H1 and five I2 live stack tests passed locally. **Provider stack acceptance** tests the pushed commit on `main`, or the head commit on a qualifying pull request, and records both repository SHAs. Its hosted result is pending publication.
+
 ### Local provider image qualification, 2026-12-15
 
 `scripts/check unit --phase I2` passed the four Docker manifest-pin regressions. `DOCKER_API_VERSION=1.47 scripts/check stack --phase H1` passed both live tests with Docker omitting `Descriptor`. A second H1 run filtered the initial build inspection to model an empty `RepoDigests` list. The registry transfer, digest inspection, container startup and two H1 tests used real services. Both runs measured four occupied decision slots and zero provider database connections during evaluation. `scripts/check stack --phase I2` passed with the normal Docker API and verified the running provider’s digest reference.
