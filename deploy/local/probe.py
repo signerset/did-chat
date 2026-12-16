@@ -29,6 +29,12 @@ def ready():
         assert call("GET",origin+"/.well-known/openid-configuration").json()["issuer"].rstrip("/") == origin
     assert call("GET",matrix+"/_matrix/client/versions").json()["versions"]
 
+def oidc_ready():
+    ready()
+    doc = call("GET", matrix + "/.well-known/matrix/client").json()
+    assert doc["m.homeserver"]["base_url"] == matrix
+    assert doc["org.oma3.chat.did_login"] == {"base_url": op, "mode": "oidc", "client_id": "mas"}
+
 def unpadded(raw):
     return base64.b64encode(raw).decode().rstrip("=")
 
@@ -47,4 +53,4 @@ def oidc(expiry_only=False, compatibility=None):
     client = json.loads(Path("/config/client.json").read_text())
     exercise(site, client["native"], device_keys, expiry_only=expiry_only, compatibility=compatibility)
 
-{"ready":ready,"compatibility":lambda: oidc(compatibility=json.load(sys.stdin)), "oidc":oidc,"reset-window":lambda: oidc(True)}[sys.argv[1]]()
+{"ready":ready,"oidc-ready":oidc_ready,"compatibility":lambda: oidc(compatibility=json.load(sys.stdin)), "oidc":oidc,"reset-window":lambda: oidc(True)}[sys.argv[1]]()

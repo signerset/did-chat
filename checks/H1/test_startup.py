@@ -1,4 +1,4 @@
-"""Check cross-UID certificate permissions and secret-safe failure reporting."""
+"""Check cross-UID fixture permissions and secret-safe failure reporting."""
 from contextlib import redirect_stdout
 from io import StringIO
 import os
@@ -15,7 +15,7 @@ from diagnostics import report
 
 
 class StartupTests(unittest.TestCase):
-    def test_public_ca_is_readable_on_first_prepare_and_reuse(self):
+    def test_public_files_and_private_keys_on_first_prepare_and_reuse(self):
         instance = "h1-perms-" + secrets.token_hex(8)
         state = Path(".local/oidc-" + instance)
         self.assertFalse(state.exists())
@@ -23,15 +23,32 @@ class StartupTests(unittest.TestCase):
         env = dict(os.environ, DID_CHAT_STACK_INSTANCE=instance)
         prepare = ["deploy/local/stack", "prepare"]
         subprocess.run(prepare, env=env, check=True)
-        ca = state / "mas/ca.pem"
-        original = ca.read_bytes()
-        self.assertEqual(stat.S_IMODE(ca.stat().st_mode), 0o444)
-        ca.chmod(0o600)
+        modes = {
+            state: 0o700,
+            state / "tls": 0o711,
+            state / "tls/matrix-client.json": 0o444,
+            state / "tls/key.pem": 0o600,
+            state / "tls/nginx.conf": 0o600,
+            state / "mas/ca.pem": 0o444,
+            state / "mas": 0o700,
+            state / "mas/rsa.pem": 0o600,
+        }
+
+        def check_modes():
+            for path, expected in modes.items():
+                with self.subTest(path=path.name):
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), expected)
+
+        check_modes()
+        public = [state / "mas/ca.pem", state / "tls/matrix-client.json"]
+        original = [path.read_bytes() for path in public]
+        for path in public:
+            path.chmod(0o600)
+        (state / "tls").chmod(0o700)
+        (state / "tls/key.pem").chmod(0o640)
         subprocess.run(prepare, env=env, check=True)
-        self.assertEqual(ca.read_bytes(), original)
-        self.assertEqual(stat.S_IMODE(ca.stat().st_mode), 0o444)
-        for path in (state, state / "mas", state / "tls/key.pem", state / "mas/rsa.pem"):
-            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        check_modes()
+        self.assertEqual([path.read_bytes() for path in public], original)
 
     def test_only_known_log_markers_and_container_state_are_printed(self):
         secret = "private-test-value"

@@ -217,7 +217,7 @@ A client never switches profiles on error. Keep production blocked until the sel
 
 | # | Test | Runs |
 |---|---|---|
-| I2-04 | Discovery serves the trusted provider base URL, mode `oidc` and MAS’s client ID at did-login. The signed audience uses the provider origin. §13.6 | CI |
+| I2-04 | Fetch `/.well-known/matrix/client` over HTTPS through nginx. Verify the homeserver URL, trusted provider base URL, mode `oidc` and MAS’s client ID at did-login. Check discovery-file access and TLS-key protection on fresh and reused fixtures. The signed audience uses the provider origin. §13.6 | CI |
 | I2-10 | Build the stock release image from did-root-auth and record the digest. Verify administrator credential isolation and the build checkout against `deploy/did-root-auth.rev`. Require Compose to wait for provider readiness. Verify the installed healthcheck fails while the running provider returns HTTP 503 on loss of database access and passes after access is restored. | CI |
 | I2-11 | With the bundle's configuration, did-login has MAS as its only registered service and holds no MAS or Synapse administrator credential. A test client signs up at did-login and signs in to MAS through it without a browser, and its Matrix calls work. §13.1, §13.7, AC-2 | CI |
 | I2-12 | Removing a device at did-login ends its MAS session through back-channel logout within the time I1-15 recorded; locking the account ends all of them; neither can sign in again. §13.1, AC-5 | CI |
@@ -300,6 +300,10 @@ H1 now reports sanitized provider and dependency diagnostics before teardown. `s
 Docker Compose v2.39.4 reproduced the failure at `22473a0`. The running provider had a disabled healthcheck and `up --wait` exited 1 with `has no healthcheck configured`. With the provider image’s Bash probing `GET /ready`, the same command exited 0 and Docker marked the provider healthy. I2-10 denied the provider access to its disposable database, independently observed HTTP 503, verified the installed probe exited 1 and restored access. The probe then passed again.
 
 On that Compose version, `scripts/check stack --phase H1` passed both live checks and `scripts/check stack --phase I2` passed all five. Both unit suites also passed. **Provider stack acceptance** runs these suites on the pushed commit and records both repository revisions.
+
+The [hosted run at `72e4f182`](https://github.com/signerset/did-chat/actions/runs/49743653024/job/153237985610) passed unit checks, failed H1 and skipped I2. On a Linux filesystem, the pinned nginx image returned HTTP 403 for `/.well-known/matrix/client` and logged a permission denial opening the file. Preparing the same fixture with `tls/` at 0711 and `matrix-client.json` at 0444 produced HTTP 200 with the expected discovery document. The nginx worker (UID 101) could read discovery, could not list the directory and could not open `key.pem` (0600). The enclosing fixture remained 0700.
+
+Removing either the worker’s directory traversal or its file read permission reproduced the 403 independently. Restoring both returned 200. With the repair, the H1 and I2 unit suites passed, including the fresh and reused fixture assertions. The local H1 and I2 stack suites passed all seven live checks with Matrix discovery included in startup.
 
 ### Local provider image qualification, 2026-12-15
 

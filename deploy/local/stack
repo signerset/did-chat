@@ -134,8 +134,13 @@ if args.action in ("up","prepare","image"):
             if temp.exists():
                 shutil.rmtree(temp)
     if not args.feasibility:
-        # did-login runs as UID 65532 and mounts this public certificate as a
-        # single file. The fixture directory and private keys stay owner-only.
+        # nginx workers serve discovery from the mounted tls directory. Only
+        # the master needs to read the TLS key.
+        state.chmod(0o700)
+        (state / "tls/key.pem").chmod(0o600)
+        (state / "tls/matrix-client.json").chmod(0o444)
+        (state / "tls").chmod(0o711)
+        # did-login runs as UID 65532 and mounts this public CA as a single file.
         (state / "mas/ca.pem").chmod(0o444)
     if args.action == "prepare":
         raise SystemExit(0)
@@ -162,18 +167,19 @@ if args.action in ("up","prepare","image"):
         # assign a different address when it recreates the provider on a repeated up.
         run(*compose,"exec","-T","tls","nginx","-c","/config/nginx.conf","-s","reload")
         for _ in range(30):
-            ready = subprocess.run(compose+["run","--rm","-T","--no-deps","probe","ready"],
+            ready = subprocess.run(compose+["run","--rm","-T","--no-deps","probe","oidc-ready"],
                                    env=env, capture_output=True)
             if ready.returncode == 0:
                 break
             time.sleep(1)
         else:
-            raise SystemExit("OIDC discovery through the TLS proxy did not become ready")
+            raise SystemExit("OIDC or Matrix discovery through the TLS proxy did not become ready")
         print("Local OIDC provider initialized")
 elif args.action == "probe":
     if args.suite in ("oidc","reset-window","compatibility") and not args.feasibility:
         parser.error("OIDC probes require --feasibility")
-    raise SystemExit(subprocess.run(compose+["run","--rm","--no-deps","probe",args.suite],env=env).returncode)
+    suite = "oidc-ready" if args.suite == "ready" and not args.feasibility else args.suite
+    raise SystemExit(subprocess.run(compose+["run","--rm","--no-deps","probe",suite],env=env).returncode)
 elif args.action == "stop":
     run(*compose,"stop")
 else:
