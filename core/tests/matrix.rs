@@ -1138,5 +1138,14 @@ async fn two_phone_room() -> TestResult {
         a.send_text(plain, "local guard").await,
         Err(Error::RoomEncryptionRequired)
     ));
+    // Exact-room leave: confirmed membership, no send, other trial rooms untouched,
+    // and a repeated request after synced departure is harmless.
+    b.leave(&room).await?;
+    ready_for_sync(&[&a, &b]).await?;
+    assert_eq!(b.room_membership(&room).await?, RoomMembership::Left);
+    assert!(b.room_summaries().await?.iter().any(|r| r.room_id == room && r.membership == RoomMembership::Left));
+    assert_eq!(b.room_membership(&second).await?, RoomMembership::Joined);
+    assert!(matches!(b.send_text(&room, "must not send").await, Err(Error::RoomEncryptionRequired)));
+    b.leave(&room).await?;
     Ok(())
 }

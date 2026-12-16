@@ -4,7 +4,7 @@ use matrix_sdk::{
     EncryptionState, Room, RoomMemberships, RoomState,
     ruma::{
         RoomId, UserId,
-        api::client::room::create_room,
+        api::client::{room::create_room, membership::leave_room},
         events::{
             InitialStateEvent,
             room::{encryption::RoomEncryptionEventContent, member::MembershipState},
@@ -35,6 +35,19 @@ impl From<EncryptionState> for RoomEncryption {
 pub enum RoomMembership {
     Invited,
     Joined,
+    Left,
+    Banned,
+    Unknown,
+}
+
+fn membership(state: Option<RoomState>) -> RoomMembership {
+    match state {
+        Some(RoomState::Joined) => RoomMembership::Joined,
+        Some(RoomState::Invited) => RoomMembership::Invited,
+        Some(RoomState::Left) => RoomMembership::Left,
+        Some(RoomState::Banned) => RoomMembership::Banned,
+        _ => RoomMembership::Unknown,
+    }
 }
 
 #[derive(Debug)]
@@ -52,11 +65,7 @@ pub struct RoomMember {
 }
 
 async fn summary(room: &Room) -> Result<RoomSummary> {
-    let membership = match room.state() {
-        RoomState::Invited => RoomMembership::Invited,
-        RoomState::Joined => RoomMembership::Joined,
-        _ => return Err(Error::Room),
-    };
+    let membership = membership(Some(room.state()));
     Ok(RoomSummary {
         room_id: room.room_id().to_string(),
         membership,
@@ -70,7 +79,7 @@ async fn summary(room: &Room) -> Result<RoomSummary> {
 }
 
 impl Chat {
-    /// Read the current synced joined/invited rooms, including before the first message.
+    /// Read the current synced joined/invited/left rooms, including before the first message.
     pub async fn room_summaries(&self) -> Result<Vec<RoomSummary>> {
         self.with_client(async |client| {
             let mut rooms = Vec::new();
@@ -78,6 +87,7 @@ impl Chat {
                 .joined_rooms()
                 .into_iter()
                 .chain(client.invited_rooms())
+                .chain(client.left_rooms())
             {
                 rooms.push(summary(&room).await?);
             }
@@ -85,6 +95,38 @@ impl Chat {
             Ok(rooms)
         })
         .await
+    }
+
+    /// Missing/knocked room is Unknown, never evidence of a successful leave.
+    /// Call sync first when reconciling an interrupted request.
+    pub async fn room_membership(&self, room_id: &str) -> Result<RoomMembership> {
+        let id = RoomId::parse(room_id).map_err(|_| Error::Invalid)?;
+        self.with_client(async |client| {
+            Ok(membership(client.get_room(&id).map(|room| room.state())))
+        }).await
+    }
+
+    /// Leave exactly this room without forgetting history or leaving predecessors.
+    /// SDK Room::leave cascades; deliberately use its authenticated request transport instead.
+    /// No automatic HTTP retry; after an error/cancellation reconcile membership via sync.
+    pub async fn leave(&self, room_id: &str) -> Result<()> {
+        let id = RoomId::parse(room_id).map_err(|_| Error::Invalid)?;
+        self.with_client(async |client| {
+            match membership(client.get_room(&id).map(|room| room.state())) {
+                RoomMembership::Left => return Ok(()),
+                RoomMembership::Joined | RoomMembership::Invited => {},
+                _ => return Err(Error::Room),
+            }
+            client.send(leave_room::v3::Request::new(id))
+                .with_request_config(client.request_config().disable_retry())
+                .await.map_err(|error| Error::RoomLeaveUncertain {
+                    http_status: error.as_client_api_error().map(|e| e.status_code.as_u16()),
+                    matrix_code: error.client_api_error_kind().map(|kind| kind.errcode().to_string()),
+                })?;
+            // The request's acknowledgement is not a synthetic sync event. Consumers must
+            // sync and read room_membership before treating local presentation as left.
+            Ok(())
+        }).await
     }
 
     /// Resolve unknown encryption for a joined room using the SDK's state request.
@@ -212,5 +254,19 @@ impl Chat {
             Ok(response.room_id.to_string())
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod leave_tests {
+    use super::*;
+    #[test]
+    fn membership_never_conflates_missing_banned_or_knocked_with_left() {
+        assert_eq!(membership(None), RoomMembership::Unknown);
+        assert_eq!(membership(Some(RoomState::Knocked)), RoomMembership::Unknown);
+        assert_eq!(membership(Some(RoomState::Banned)), RoomMembership::Banned);
+        assert_eq!(membership(Some(RoomState::Left)), RoomMembership::Left);
+        assert_eq!(membership(Some(RoomState::Joined)), RoomMembership::Joined);
+        assert_eq!(membership(Some(RoomState::Invited)), RoomMembership::Invited);
     }
 }

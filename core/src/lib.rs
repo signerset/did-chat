@@ -85,6 +85,11 @@ pub enum Error {
         http_status: Option<u16>,
         matrix_code: Option<String>,
     },
+    #[error("Room leave outcome unknown; sync and read exact room membership")]
+    RoomLeaveUncertain {
+        http_status: Option<u16>,
+        matrix_code: Option<String>,
+    },
     #[error("Joined room with confirmed encryption required")]
     RoomEncryptionRequired,
 }
@@ -115,6 +120,7 @@ impl Error {
             | Self::VerifiedUserChangedIdentity
             | Self::Room
             | Self::RoomCreationUncertain { .. }
+            | Self::RoomLeaveUncertain { .. }
             | Self::RoomEncryptionRequired => return None,
         };
         Some(SignInFailure::local(kind))

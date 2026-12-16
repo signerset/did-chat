@@ -51,6 +51,11 @@ pub enum ChatError {
         http_status: Option<u16>,
         matrix_code: Option<String>,
     },
+    #[error("Room leave outcome unknown; sync and read exact room membership")]
+    RoomLeaveUncertain {
+        http_status: Option<u16>,
+        matrix_code: Option<String>,
+    },
     #[error("Joined room with confirmed encryption required")]
     RoomEncryptionRequired,
     #[error("initial signup deadline expired")]
@@ -105,6 +110,8 @@ impl From<did_chat_core::Error> for ChatError {
                 http_status,
                 matrix_code,
             },
+            Error::RoomLeaveUncertain { http_status, matrix_code } =>
+                Self::RoomLeaveUncertain { http_status, matrix_code },
             Error::RoomEncryptionRequired => Self::RoomEncryptionRequired,
             Error::ResetUnavailable => Self::ResetUnavailable,
             Error::UnexpectedPage => Self::UnexpectedPage,
@@ -314,12 +321,18 @@ impl From<did_chat_core::RoomEncryption> for RoomEncryption {
 pub enum RoomMembership {
     Joined,
     Invited,
+    Left,
+    Banned,
+    Unknown,
 }
 impl From<did_chat_core::RoomMembership> for RoomMembership {
     fn from(value: did_chat_core::RoomMembership) -> Self {
         match value {
             did_chat_core::RoomMembership::Joined => Self::Joined,
             did_chat_core::RoomMembership::Invited => Self::Invited,
+            did_chat_core::RoomMembership::Left => Self::Left,
+            did_chat_core::RoomMembership::Banned => Self::Banned,
+            did_chat_core::RoomMembership::Unknown => Self::Unknown,
         }
     }
 }
@@ -467,6 +480,12 @@ impl Messenger {
     pub async fn join(&self, room: String) -> Result<(), ChatError> {
         Ok(self.chat.join(&room).await?)
     }
+    pub async fn leave(&self, room: String) -> Result<(), ChatError> {
+        Ok(self.chat.leave(&room).await?)
+    }
+    pub async fn room_membership(&self, room_id: String) -> Result<RoomMembership, ChatError> {
+        Ok(self.chat.room_membership(&room_id).await?.into())
+    }
     pub async fn send_text(&self, room: String, body: String) -> Result<String, ChatError> {
         Ok(self.chat.send_text(&room, &body).await?)
     }
@@ -533,6 +552,15 @@ mod tests {
     use did_login_client::Error as SignError;
     use std::time::Duration;
 
+    #[test]
+    fn leave_error_preserves_structured_facts() {
+        let error = ChatError::from(did_chat_core::Error::RoomLeaveUncertain {
+            http_status: Some(503), matrix_code: Some("M_UNAVAILABLE".into()),
+        });
+        assert!(matches!(error, ChatError::RoomLeaveUncertain { http_status: Some(503), matrix_code: Some(code) } if code == "M_UNAVAILABLE"));
+        assert!(matches!(RoomMembership::from(did_chat_core::RoomMembership::Left), RoomMembership::Left));
+        assert!(matches!(RoomMembership::from(did_chat_core::RoomMembership::Unknown), RoomMembership::Unknown));
+    }
     #[test]
     fn h1_06_sign_in_errors_keep_kind_and_facts() {
         for (error, expected, status, seconds, code) in [
