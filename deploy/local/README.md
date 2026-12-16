@@ -2,7 +2,9 @@
 
 `deploy/local/stack up` builds real did-login from the sibling did-root-auth checkout and starts it with stock MAS, Synapse, PostgreSQL and the TLS proxy on loopback port 18543. It records the local provider digest in the instance’s `image-pin` file, registers MAS privately and waits for discovery. `--second` uses separate state, credentials and a network on port 18544. `deploy/local/stack stop` preserves local state. `deploy/local/stack clean` removes the named disposable instance.
 
-The default local provider allows open signup for disposable tests. Discovery uses `org.oma3.chat.did_login`. For a hosted server follow the [operator walkthrough](../README.md), which uses issuer invitations.
+The stack verifies that the manifest reference resolves locally to the build it just tagged. Older Docker APIs can supply the manifest through `RepoDigests` even when `Descriptor` is absent. If the build has only an image ID, the stack starts a disposable Distribution registry on the Docker engine’s loopback, transfers the image through it, and removes the registry and its volume after verifying the digest. Compose can then use the local digest with pulling disabled.
+
+The default local provider allows open signup for disposable tests. Discovery uses `org.oma3.chat.did_login`. For a hosted server follow the [operator walkthrough](../README.md).
 
 ## Isolated MAS feasibility fixture
 

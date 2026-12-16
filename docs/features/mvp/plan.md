@@ -291,6 +291,12 @@ A client never switches profiles on error. Keep production blocked until the sel
 
 **Exit.** Close H3 only when both controls pass the I1 settings and upgrade suite and real-provider I2 checks. Record the production interval, measured worst case including cache delay, and emergency-lock timing separately.
 
+### Local provider image qualification, 2026-12-15
+
+`scripts/check unit --phase I2` passed the four Docker manifest-pin regressions. `DOCKER_API_VERSION=1.47 scripts/check stack --phase H1` passed both live tests with Docker omitting `Descriptor`. A second H1 run filtered the initial build inspection to model an empty `RepoDigests` list. The registry transfer, digest inspection, container startup and two H1 tests used real services. Both runs measured four occupied decision slots and zero provider database connections during evaluation. `scripts/check stack --phase I2` passed with the normal Docker API and verified the running provider’s digest reference.
+
+The [hosted check for 3e0ec50](https://github.com/signerset/did-chat/actions/runs/49671985266) failed before H1 acceptance. Hosted qualification of the fix requires a new revision and run.
+
 ### Two-device room evidence, 2026-12-12
 
 On the `709e0fe` core with provider `d273590`, two disposable device stores completed invitation, join, an encrypted first message from the invitee and an encrypted reply. The original staging invitation error was not captured.

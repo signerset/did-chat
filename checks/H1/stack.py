@@ -54,6 +54,7 @@ def check_isolation(test_command):
 
 try:
     run("deploy/local/stack", "up")
+    env["PROVIDER_IMAGE"] = (state / "image-pin").read_text().strip()
     (state/"signals").mkdir()
     run("openssl", "genpkey", "-algorithm", "ED25519", "-out", state/"evaluation.pem")
     (state/"evaluation.pem").chmod(0o444)  # Readable by provider UID inside its private mount.

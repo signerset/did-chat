@@ -53,7 +53,10 @@ try:
     assert mounted == {"/run/provider/db-password","/run/provider/trusted-issuers.json",
                        "/run/provider/operator-credential","/run/chat-ca.pem","/var/lib/did-login"}
     assert container["Path"] == "/usr/local/bin/did-login"
-    assert (state/"image-pin").read_text().startswith("didchat-provider@sha256:")
+    pin = (state/"image-pin").read_text().strip()
+    assert "@sha256:" in pin and container["Config"]["Image"] == pin
+    assert container["Image"] == subprocess.check_output(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", pin], text=True).strip()
     with tempfile.TemporaryDirectory(dir=state) as work:
         env["CHAT_TEST_STORE"]=work
         test("provider_matrix_lifecycle")

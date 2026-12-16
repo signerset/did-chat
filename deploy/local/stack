@@ -16,6 +16,7 @@ import time
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here.parent))
 from service_settings import services, registration, PROVIDER as provider, CLIENT as client
+from image_pin import provider_pin
 
 parser = argparse.ArgumentParser()
 parser.add_argument("action", choices=["up", "stop", "clean", "probe", "prepare", "image"])
@@ -146,12 +147,7 @@ if args.action in ("up","prepare","image"):
             raise SystemExit("local readiness timed out; inspect compose ps and service startup logs")
     else:
         run(*compose,"build","op")
-        details=json.loads(subprocess.check_output(["docker","image","inspect",env["PROVIDER_IMAGE"]],env=env))[0]
-        digest=details["Descriptor"]["digest"]
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}",digest):
-            raise SystemExit("local image manifest digest unavailable")
-        repo=env["PROVIDER_IMAGE"].split(":")[0]
-        env["PROVIDER_IMAGE"]=repo+"@"+digest
+        env["PROVIDER_IMAGE"] = provider_pin(env["PROVIDER_IMAGE"], run)
         (state/"image-pin").write_text(env["PROVIDER_IMAGE"])
         if args.action == "image":
             raise SystemExit(0)
