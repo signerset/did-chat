@@ -666,6 +666,16 @@ impl Chat {
             if room.state() != matrix_sdk::RoomState::Joined || !room.latest_encryption_state().await?.is_encrypted() {
                 return Err(Error::RoomEncryptionRequired);
             }
+            // A cached complete member list does not imply that the latest join has
+            // been processed. Serialize a fresh, non-long-poll sync with this send
+            // before the SDK selects encryption recipients. In particular, do not
+            // rely on a concurrently scheduled UI sync after invite acceptance.
+            c.sync_once(SyncSettings::default().timeout(Duration::ZERO)).await?;
+            if room.state() != matrix_sdk::RoomState::Joined || !room.latest_encryption_state().await?.is_encrypted() {
+                return Err(Error::RoomEncryptionRequired);
+            }
+            // SDK send awaits dirty-user device-key queries and room-key sharing
+            // before encrypting/uploading. Preserve its trust policy and errors.
             let result = room.send(RoomMessageEventContent::text_plain(body))
                 .await.map_err(|error|match &error{
                     matrix_sdk::Error::OlmError(e) if matches!(&**e,matrix_sdk_crypto::OlmError::SessionRecipientCollectionError(matrix_sdk_crypto::SessionRecipientCollectionError::VerifiedUserChangedIdentity(_)))=>Error::VerifiedUserChangedIdentity,

@@ -978,6 +978,42 @@ async fn reject_wrong_broker() -> TestResult {
     Ok(())
 }
 
+// Exact phone repro: never sync the inviter after acceptance before its first
+// send. Verify that very event, not a subsequent message, decrypts on the peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real local MAS/Synapse stack"]
+async fn inviter_first_after_acceptance() -> TestResult {
+    let a = login("race-inviter", true).await?.sign_up(None, None, None).await?;
+    let b = login("race-invitee", true).await?.sign_up(None, None, None).await?;
+    cycle(&[&a, &b]).await?;
+    a.bootstrap_cross_signing().await?;
+    b.bootstrap_cross_signing().await?;
+    ready_for_sync(&[&a, &b]).await?;
+    for before_acceptance in [false, true] {
+        let op = if before_acceptance { "before-acceptance" } else { "after-acceptance" };
+        let room = a.create_dm_once(b.user_id(), op).await?;
+        ready_for_sync(&[&a, &b]).await?;
+        // Ensure the SDK has a complete cached list while B is still invited.
+        a.room_members(&room).await?;
+        let mut incoming = b.subscribe();
+        let before = if before_acceptance {
+            Some(a.send_text(&room, "first before acceptance").await?)
+        } else { None };
+        b.join(&room).await?;
+        // Only B syncs here; a.send_text must process the new membership itself.
+        ready_for_sync(&[&b]).await?;
+        let first = a.send_text(&room, "first after acceptance").await?;
+        assert!(received(&b, &mut incoming, &first).await?, "first post-join event missing");
+        let second = a.send_text(&room, "second after acceptance").await?;
+        assert!(received(&b, &mut incoming, &second).await?);
+        let history = b.room_history(&room, None, 50).await?;
+        for id in [&first, &second].into_iter().chain(before.iter()) {
+            assert!(history.entries.iter().any(|e| &e.event_id == id && e.body.is_some() && e.decryption_issue.is_none()));
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real local MAS/Synapse stack"]
 async fn two_phone_room() -> TestResult {
