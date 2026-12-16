@@ -1060,6 +1060,8 @@ async fn two_phone_room() -> TestResult {
     let mut incoming = b.subscribe();
     let reply = a.send_text(&room, "creator replies").await?;
     assert!(received(&b, &mut incoming, &reply).await?);
+    let history = b.room_history(&room, None, 50).await?;
+    assert!(history.entries.iter().any(|e| e.event_id == reply && e.body.as_deref() == Some("creator replies") && e.decryption_issue.is_none()));
     for event in [&first, &reply] {
         let wire: Value = http
             .get(format!("{api}/rooms/{room}/event/{event}"))

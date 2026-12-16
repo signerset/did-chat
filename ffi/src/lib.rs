@@ -296,6 +296,19 @@ impl DeviceLogin {
     }
 }
 #[derive(uniffi::Record)]
+pub struct HistoryEntry {
+    pub event_id: String,
+    pub sender: String,
+    pub body: Option<String>,
+    pub timestamp_ms: u64,
+    pub decryption_issue: Option<String>,
+}
+#[derive(uniffi::Record)]
+pub struct HistoryPage {
+    pub entries: Vec<HistoryEntry>,
+    pub next: Option<String>,
+}
+#[derive(uniffi::Record)]
 pub struct Message {
     pub room_id: String,
     pub sender: String,
@@ -399,6 +412,13 @@ impl Messenger {
     }
     pub async fn sync_once(&self, timeout_ms: u32) -> Result<String, ChatError> {
         Ok(self.chat.sync_once(timeout_ms).await?)
+    }
+    pub async fn room_history(&self, room_id: String, from: Option<String>, limit: u32) -> Result<HistoryPage, ChatError> {
+        let page = self.chat.room_history(&room_id, from, limit).await?;
+        Ok(HistoryPage { next: page.next, entries: page.entries.into_iter().map(|e| HistoryEntry {
+            event_id: e.event_id, sender: e.sender, body: e.body,
+            timestamp_ms: e.timestamp_ms, decryption_issue: e.decryption_issue,
+        }).collect() })
     }
     pub async fn next_message(&self) -> Result<Message, ChatError> {
         let e = self

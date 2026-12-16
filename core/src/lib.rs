@@ -33,6 +33,8 @@ use url::Url;
 
 mod consent;
 mod oauth;
+mod history;
+pub use history::{HistoryEntry, HistoryPage};
 mod rooms;
 pub use rooms::{RoomEncryption, RoomMember, RoomMembership, RoomSummary};
 mod setup;
