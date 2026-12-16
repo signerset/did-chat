@@ -22,6 +22,31 @@ def test(name):
         "--", "--ignored", "--exact", name, "--nocapture")
 
 
+def check_provider_readiness(container):
+    # Exercise the exact probe Docker installed, including its non-200 path.
+    assert container["State"].get("Health", {}).get("Status") == "healthy", "op did not pass its healthcheck"
+    kind, *command = container["Config"]["Healthcheck"]["Test"]
+    assert kind == "CMD" and command
+    probe = ["docker", "exec", container["Id"], *command]
+    psql = ["docker", "exec", "didchat-oidc-" + instance + "-postgres-1",
+            "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-c"]
+    run(*probe)
+    # Only this disposable project's did-login role loses database access.
+    run(*psql, "ALTER ROLE didlogin NOLOGIN")
+    try:
+        status = subprocess.check_output(
+            ["docker", "exec", "didchat-oidc-" + instance + "-synapse-1", "python", "-c",
+             "import http.client; c = http.client.HTTPConnection('op', 8090, timeout=3); "
+             "c.request('GET', '/ready'); print(c.getresponse().status)"], text=True).strip()
+        assert status == "503", f"expected a live provider returning 503, got {status}"
+        result = subprocess.run(probe, env=env, timeout=10)
+        assert result.returncode == 1, "readiness accepted an unavailable provider or could not execute"
+    finally:
+        run(*psql, "ALTER ROLE didlogin LOGIN")
+    run(*probe)
+    print("Provider healthcheck passed, rejected HTTP 503 during database denial, then passed again", flush=True)
+
+
 def operator(operation, expected=200, **fields):
     # Only did-login's own operator is used, over the isolated Compose network.
     script = """import json, sys
@@ -57,6 +82,7 @@ try:
     assert "@sha256:" in pin and container["Config"]["Image"] == pin
     assert container["Image"] == subprocess.check_output(
         ["docker", "image", "inspect", "--format", "{{.Id}}", pin], text=True).strip()
+    check_provider_readiness(container)
     with tempfile.TemporaryDirectory(dir=state) as work:
         env["CHAT_TEST_STORE"]=work
         test("provider_matrix_lifecycle")

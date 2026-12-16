@@ -218,7 +218,7 @@ A client never switches profiles on error. Keep production blocked until the sel
 | # | Test | Runs |
 |---|---|---|
 | I2-04 | Discovery serves the trusted provider base URL, mode `oidc` and MAS’s client ID at did-login. The signed audience uses the provider origin. §13.6 | CI |
-| I2-10 | Build the stock release image from did-root-auth and record the digest. Verify administrator credential isolation and the build checkout against `deploy/did-root-auth.rev`. | CI |
+| I2-10 | Build the stock release image from did-root-auth and record the digest. Verify administrator credential isolation and the build checkout against `deploy/did-root-auth.rev`. Require Compose to wait for provider readiness. Verify the installed healthcheck fails while the running provider returns HTTP 503 on loss of database access and passes after access is restored. | CI |
 | I2-11 | With the bundle's configuration, did-login has MAS as its only registered service and holds no MAS or Synapse administrator credential. A test client signs up at did-login and signs in to MAS through it without a browser, and its Matrix calls work. §13.1, §13.7, AC-2 | CI |
 | I2-12 | Removing a device at did-login ends its MAS session through back-channel logout within the time I1-15 recorded; locking the account ends all of them; neither can sign in again. §13.1, AC-5 | CI |
 | I2-13 | A pending account in approval mode gets no did-login token and so cannot reach MAS; once unlocked it signs in. O7 | CI |
@@ -295,7 +295,11 @@ A client never switches profiles on error. Keep production blocked until the sel
 
 The [hosted Ubuntu run at `544cffe`](https://github.com/signerset/did-chat/actions/runs/49690448369/job/153062510182) failed during stack startup. Its pre-cleanup output did not identify the provider error. Using that revision, provider `d273590f80c4dfb7f217eba7702036a2455de678` and the generated fixture on a native Linux filesystem reproduced the exit. PostgreSQL was healthy. The provider exited 1 with `OOMKilled=false` and logged `cannot read logout CA`. Its UID was 65532 and the public CA was owned by UID 1001 with mode 0600. Changing only that file to 0444 let the same stack start and pass provider discovery. Returning it to 0600 reproduced the error. Preparing the existing fixture repaired the mode and discovery passed again.
 
-H1 now reports sanitized provider and dependency diagnostics before teardown. `scripts/check unit --phase H1` passed two startup regressions and eight Rust tests. `scripts/check unit --phase I2` passed four manifest regressions. The two H1 and five I2 live stack tests passed locally. **Provider stack acceptance** tests the pushed commit on `main`, or the head commit on a qualifying pull request, and records both repository SHAs. Its hosted result is pending publication.
+H1 now reports sanitized provider and dependency diagnostics before teardown. `scripts/check unit --phase H1` passed two startup regressions and eight Rust tests. `scripts/check unit --phase I2` passed four manifest regressions. The two H1 and five I2 live stack tests passed locally. In the [hosted run at `22473a0`](https://github.com/signerset/did-chat/actions/runs/49740672887/job/153228328646), unit checks passed, H1 failed during startup with the provider still running, and I2 was skipped.
+
+Docker Compose v2.39.4 reproduced the failure at `22473a0`. The running provider had a disabled healthcheck and `up --wait` exited 1 with `has no healthcheck configured`. With the provider image’s Bash probing `GET /ready`, the same command exited 0 and Docker marked the provider healthy. I2-10 denied the provider access to its disposable database, independently observed HTTP 503, verified the installed probe exited 1 and restored access. The probe then passed again.
+
+On that Compose version, `scripts/check stack --phase H1` passed both live checks and `scripts/check stack --phase I2` passed all five. Both unit suites also passed. **Provider stack acceptance** runs these suites on the pushed commit and records both repository revisions.
 
 ### Local provider image qualification, 2026-12-15
 

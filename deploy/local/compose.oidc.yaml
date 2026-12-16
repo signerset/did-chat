@@ -30,7 +30,16 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     healthcheck:
-      disable: true
+      # The provider image has Bash. Its public /ready endpoint checks PostgreSQL.
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/8090
+          printf 'GET /ready HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r protocol status reason <&3
+          [[ "$$protocol" == HTTP/1.[01] && "$$status" == 200 ]]
       interval: 3s
       timeout: 3s
       retries: 40
