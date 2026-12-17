@@ -1,5 +1,6 @@
-//! Generic one-shot Matrix/SIWK client. No product registration or host-hook installation.
+//! Matrix/SIWK client. No product registration or host-hook installation.
 mod identity;
+mod listener;
 mod store;
 mod verification;
 use clap::{Parser, Subcommand};
@@ -77,6 +78,13 @@ enum Command {
         #[arg(long)]
         peer: String,
     },
+    /// Stream JSON wake signals. Repeat --room and --peer in matching order for more DMs.
+    Listen {
+        #[arg(long, required = true)]
+        room: Vec<String>,
+        #[arg(long, required = true)]
+        peer: Vec<String>,
+    },
     Ack {
         #[arg(long)]
         room: String,
@@ -143,17 +151,35 @@ async fn discover(
     .await?)
 }
 async fn collect(chat: &Chat, store: &mut Store, room: &str, peer: &str) -> Result<()> {
-    chat.sync_once(1000).await?;
+    chat.sync_once(0).await?;
+    validate_room(chat, room, peer).await?;
+    store.watch(room, peer)?;
+    recover(chat, store, room, peer, || Ok(false)).await
+}
+
+async fn validate_room(chat: &Chat, room: &str, peer: &str) -> Result<()> {
     if chat.room_membership(room).await? != RoomMembership::Joined
         || chat.room_encryption(room).await? != RoomEncryption::Encrypted
     {
         return Err("joined_encrypted_room_required".into());
     }
     did_chat_core::validate_direct_members(chat.user_id(), peer, &chat.room_members(room).await?)?;
-    store.watch(room, peer)?;
+    Ok(())
+}
+
+async fn recover(
+    chat: &Chat,
+    store: &mut Store,
+    room: &str,
+    peer: &str,
+    handoff: impl Fn() -> Result<bool>,
+) -> Result<()> {
     // Finish durable forward catch-up independently of old backfill. A bounded
     // run may resume on the next invocation; never jump past the missing middle.
     for _ in 0..10 {
+        if handoff()? {
+            return Ok(());
+        }
         let cursor = store.catchup_cursor(room)?;
         let page = chat.room_history(room, cursor.clone(), 50).await?;
         if cursor.is_some() && page.next == cursor {
@@ -163,12 +189,18 @@ async fn collect(chat: &Chat, store: &mut Store, room: &str, peer: &str) -> Resu
             break;
         }
     }
+    if handoff()? {
+        return Ok(());
+    }
     let head = chat.room_history(room, None, 50).await?;
     let cursor = store.cursor(room)?;
     store.ingest(room, &head, chat.user_id(), peer, false)?;
     let mut next = cursor.or(head.next);
     for _ in 0..10 {
         let Some(token) = next else { break };
+        if handoff()? {
+            return Ok(());
+        }
         let page = chat.room_history(room, Some(token.clone()), 50).await?;
         if page.next.as_deref() == Some(&token) {
             return Err("history_cursor_did_not_advance".into());
@@ -181,7 +213,7 @@ async fn collect(chat: &Chat, store: &mut Store, room: &str, peer: &str) -> Resu
     Ok(())
 }
 async fn run(args: Args) -> Result<Value> {
-    let _lock = identity::lock(&args.state_dir)?;
+    let _lock = identity::foreground(&args.state_dir).await?;
     let id = Arc::new(Identity::load(
         &args.state_dir,
         matches!(args.command, Command::Init),
@@ -314,7 +346,7 @@ async fn run(args: Args) -> Result<Value> {
         } => {
             let text = send_text.ok_or("missing_send_text")?;
             let peer = store.peer(&room)?;
-            chat.sync_once(1000).await?;
+            chat.sync_once(0).await?;
             did_chat_core::validate_direct_members(
                 chat.user_id(),
                 &peer,
@@ -346,8 +378,18 @@ async fn main() {
         120
     };
     // No raw provider errors, tokens, signed requests or plaintext messages on stderr.
-    match tokio::time::timeout(Duration::from_secs(timeout), run(args)).await {
-        Ok(Ok(value)) => println!("{}", value),
+    let result = if let Command::Listen { room, peer } = &args.command {
+        Ok(listener::run(&args.state_dir, room, peer)
+            .await
+            .map(|()| None))
+    } else {
+        tokio::time::timeout(Duration::from_secs(timeout), run(args))
+            .await
+            .map(|r| r.map(Some))
+    };
+    match result {
+        Ok(Ok(Some(value))) => println!("{}", value),
+        Ok(Ok(None)) => (),
         Ok(Err(error)) => {
             let kind = if let Some(e) = error.downcast_ref::<did_chat_core::Error>() {
                 e.sign_in_failure()

@@ -23,6 +23,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::os::unix::fs::DirBuilderExt;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -96,6 +97,31 @@ pub enum Error {
     RoomEncryptionRequired,
 }
 impl Error {
+    /// Retry hint for read-only Matrix operations after SDK retries.
+    /// Never use this to repeat a mutation with an uncertain outcome.
+    pub fn matrix_read_retry_delay(&self) -> Option<Duration> {
+        use matrix_sdk::ruma::api::error::{ErrorKind, RetryAfter};
+        let Self::Matrix(matrix_sdk::Error::Http(error)) = self else {
+            return None;
+        };
+        if matches!(error.as_ref(), matrix_sdk::HttpError::Reqwest(_)) {
+            return Some(Duration::ZERO);
+        }
+        let api = error.as_client_api_error()?;
+        if let Some(ErrorKind::LimitExceeded(limit)) = api.error_kind()
+            && let Some(retry) = limit.retry_after.as_ref()
+        {
+            return Some(match retry {
+                RetryAfter::Delay(delay) => *delay,
+                RetryAfter::DateTime(when) => when
+                    .duration_since(std::time::SystemTime::now())
+                    .unwrap_or_default(),
+            });
+        }
+        (api.status_code.is_server_error() || api.status_code.as_u16() == 429)
+            .then_some(Duration::ZERO)
+    }
+
     /// Machine-readable facts for authentication failures, including automatic session renewal.
     pub fn sign_in_failure(&self) -> Option<SignInFailure> {
         use SignInFailureKind::*;
@@ -388,6 +414,13 @@ pub struct Message {
     pub event_id: String,
     pub body: String,
 }
+/// Incremental inbox entries and a hint to reconcile history when a
+/// timeline has gaps or new device keys may unlock earlier messages.
+#[derive(Default)]
+pub struct InboxSync {
+    pub rooms: BTreeMap<String, HistoryPage>,
+    pub reconcile: bool,
+}
 pub struct Chat {
     login: Login,
     account: String,
@@ -543,30 +576,85 @@ impl Chat {
         result
     }
     pub async fn sync_once(&self, timeout_ms: u32) -> Result<String> {
+        let batch = self.sync_batch(timeout_ms, std::future::pending()).await?;
+        Ok(batch.ok_or(Error::Invalid)?.next_batch)
+    }
+
+    /// Incremental updates for an inbox. Use the same decryption and event
+    /// filters as history. A sync batch never advances a history frontier.
+    /// None means the owner requested a handoff during the long poll.
+    pub async fn sync_inbox(
+        &self,
+        timeout_ms: u32,
+        rooms: &[String],
+        interrupt: impl Future<Output = ()>,
+    ) -> Result<Option<InboxSync>> {
+        let Some(mut batch) = self.sync_batch(timeout_ms, interrupt).await? else {
+            return Ok(None);
+        };
+        let mut inbox = InboxSync {
+            reconcile: !batch.to_device.is_empty(),
+            ..Default::default()
+        };
+        for room in rooms {
+            let id = RoomId::parse(room).map_err(|_| Error::Invalid)?;
+            if let Some(update) = batch.rooms.joined.remove(&id) {
+                inbox.reconcile |= update.timeline.limited;
+                let entries = update
+                    .timeline
+                    .events
+                    .into_iter()
+                    .filter_map(history::entry)
+                    .collect();
+                inbox.rooms.insert(
+                    room.clone(),
+                    HistoryPage {
+                        entries,
+                        next: None,
+                    },
+                );
+            }
+        }
+        Ok(Some(inbox))
+    }
+
+    async fn sync_batch(
+        &self,
+        timeout_ms: u32,
+        interrupt: impl Future<Output = ()>,
+    ) -> Result<Option<matrix_sdk::sync::SyncResponse>> {
         let mut slot = self.runtime.lock().await;
         self.refresh(None, &mut slot).await?;
-        let current = slot.as_ref().ok_or(Error::Invalid)?;
-        let sync = async |client: &Client| -> Result<String> {
-            let _guard = client.encryption().spin_lock_store(Some(30000)).await?;
-            Ok(client
-                .sync_once(
-                    SyncSettings::default().timeout(Duration::from_millis(u64::from(timeout_ms))),
-                )
-                .await?
-                .next_batch)
-        };
-        match sync(&current.client).await {
-            Err(Error::Matrix(e))
-                if matches!(
-                    e.client_api_error_kind(),
-                    Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken { .. })
-                ) =>
-            {
-                let generation = current.generation;
-                self.refresh(Some(generation), &mut slot).await?;
-                sync(&slot.as_ref().ok_or(Error::Invalid)?.client).await
+        tokio::pin!(interrupt);
+        let mut renewed = false;
+        loop {
+            let current = slot.as_ref().ok_or(Error::Invalid)?;
+            let client = &current.client;
+            let settings =
+                SyncSettings::default().timeout(Duration::from_millis(timeout_ms.into()));
+            // A foreground command may interrupt SDK sync, never an OAuth
+            // refresh between rotating the token and persisting its successor.
+            let response = {
+                let _guard = client.encryption().spin_lock_store(Some(30000)).await?;
+                tokio::select! {
+                    result = client.sync_once(settings) => result,
+                    _ = &mut interrupt => return Ok(None),
+                }
+            };
+            match response {
+                Err(e)
+                    if !renewed
+                        && matches!(
+                            e.client_api_error_kind(),
+                            Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken { .. })
+                        ) =>
+                {
+                    let generation = current.generation;
+                    self.refresh(Some(generation), &mut slot).await?;
+                    renewed = true;
+                }
+                result => return Ok(Some(result?)),
             }
-            other => other,
         }
     }
     pub async fn authorize_key(&self, did: &str, label: Option<&str>) -> Result<String> {

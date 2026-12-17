@@ -19,7 +19,10 @@ impl Store {
         db.execute_batch("PRAGMA synchronous=FULL;
           CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1), home TEXT NOT NULL, namespace TEXT NOT NULL, did TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS inbox(room TEXT NOT NULL,event TEXT NOT NULL,sender TEXT NOT NULL,body TEXT,ts INTEGER NOT NULL,issue TEXT,ack INTEGER NOT NULL DEFAULT 0,lease INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(room,event));
+          CREATE INDEX IF NOT EXISTS pending_events ON inbox(room,lease) WHERE ack=0 AND attempts<5 AND body IS NOT NULL;
+          CREATE INDEX IF NOT EXISTS missing_keys ON inbox(room) WHERE body IS NULL;
           CREATE TABLE IF NOT EXISTS watches(room TEXT PRIMARY KEY,peer TEXT NOT NULL,wake INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS notified(room TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(room,event));
           CREATE TABLE IF NOT EXISTS catchup(room TEXT PRIMARY KEY, frontier TEXT, target TEXT, cursor TEXT);
           CREATE TABLE IF NOT EXISTS scans(room TEXT PRIMARY KEY,cursor TEXT);
           CREATE TABLE IF NOT EXISTS outbox(key TEXT PRIMARY KEY,hash TEXT NOT NULL,event TEXT);")?;
@@ -139,6 +142,15 @@ impl Store {
     pub fn pending(&self, room: &str, now: i64) -> Result<i64> {
         Ok(self.0.query_row("SELECT count(*) FROM inbox WHERE room=?1 AND ack=0 AND body IS NOT NULL AND lease<=?2 AND attempts<5",params![room,now],|r|r.get(0))?)
     }
+    pub fn recovery_pending(&self, room: &str) -> Result<bool> {
+        Ok(self.catchup_cursor(room)?.is_some()
+            || self.cursor(room)?.is_some()
+            || self.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM inbox WHERE room=?1 AND body IS NULL)",
+                [room],
+                |r| r.get(0),
+            )?)
+    }
     pub fn lease(&mut self, room: &str, now: i64, limit: u32) -> Result<Value> {
         let tx = self.0.transaction()?;
         let rows = {
@@ -250,22 +262,31 @@ impl Store {
         self.0.execute("INSERT INTO scans VALUES(?1,?2) ON CONFLICT(room) DO UPDATE SET cursor=excluded.cursor",params![room,cursor])?;
         Ok(())
     }
-    pub fn wake(&self, room: &str, now: i64) -> Result<i64> {
+    pub fn wake(&mut self, room: &str, now: i64) -> Result<i64> {
         let count = self.pending(room, now)?;
-        let last: i64 =
-            self.0
-                .query_row("SELECT wake FROM watches WHERE room=?1", [room], |r| {
-                    r.get(0)
-                })?;
-        if count > 0 && now - last >= 60 {
-            self.0.execute(
+        if count == 0 {
+            return Ok(0);
+        }
+        let tx = self.0.transaction()?;
+        // A fresh eligible event, including one decrypted late, must wake
+        // immediately even if the previous message arrived a second ago.
+        let fresh = tx.execute(
+            "INSERT OR IGNORE INTO notified SELECT room,event FROM inbox
+             WHERE room=?1 AND ack=0 AND body IS NOT NULL AND lease<=?2 AND attempts<5",
+            params![room, now],
+        )?;
+        let last: i64 = tx.query_row("SELECT wake FROM watches WHERE room=?1", [room], |r| {
+            r.get(0)
+        })?;
+        let signal = fresh > 0 || now < last || now - last >= 60;
+        if signal {
+            tx.execute(
                 "UPDATE watches SET wake=?2 WHERE room=?1",
                 params![room, now],
             )?;
-            Ok(count)
-        } else {
-            Ok(0)
         }
+        tx.commit()?;
+        Ok(if signal { count } else { 0 })
     }
     pub fn counts(&self) -> Result<Value> {
         let (pending,failed,undecryptable):(i64,i64,i64)=self.0.query_row("SELECT coalesce(sum(ack=0 AND attempts<5 AND body IS NOT NULL),0),coalesce(sum(ack=0 AND attempts>=5),0),coalesce(sum(body IS NULL),0) FROM inbox",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
@@ -499,6 +520,35 @@ mod tests {
         assert_eq!(s.pending("!room", 101).unwrap(), 1);
         assert_eq!(
             s.lease("!room", 101, 20).unwrap()["messages"][0]["delivery_count"],
+            1
+        );
+    }
+    #[test]
+    fn only_reminders_have_a_cooldown_even_across_restarts_and_late_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        let peer = "@peer:example.test";
+        s.watch("!room", peer).unwrap();
+        s.ingest("!room", &page(Some("first")), "@owner", peer, false)
+            .unwrap();
+        assert_eq!(s.wake("!room", 100).unwrap(), 1);
+        drop(s);
+        let mut s = Store::open(dir.path()).unwrap();
+        let mut second = page(None);
+        second.entries[0].event_id = "$two".into();
+        s.ingest("!room", &second, "@owner", peer, false).unwrap();
+        assert!(s.recovery_pending("!room").unwrap());
+        assert_eq!(s.wake("!room", 101).unwrap(), 0);
+        second.entries[0].body = Some("decrypted".into());
+        second.entries[0].decryption_issue = None;
+        s.ingest("!room", &second, "@owner", peer, false).unwrap();
+        assert!(!s.recovery_pending("!room").unwrap());
+        assert_eq!(s.wake("!room", 102).unwrap(), 2);
+        s.ingest("!room", &second, "@owner", peer, false).unwrap();
+        assert_eq!(s.wake("!room", 161).unwrap(), 0);
+        assert_eq!(s.wake("!room", 162).unwrap(), 2);
+        assert_eq!(
+            s.lease("!room", 163, 2).unwrap()["messages"][1]["delivery_count"],
             1
         );
     }

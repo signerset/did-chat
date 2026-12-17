@@ -31,7 +31,7 @@ fn issue(reason: &UnableToDecryptReason) -> &'static str {
         _ => "unable_to_decrypt",
     }
 }
-fn entry(event: TimelineEvent) -> Option<HistoryEntry> {
+pub(super) fn entry(event: TimelineEvent) -> Option<HistoryEntry> {
     let id = event.event_id()?.to_string();
     let timestamp_ms = event.timestamp.map(|t| u64::from(t.0)).unwrap_or(0);
     let raw: serde_json::Value = serde_json::from_str(event.raw().json().get()).ok()?;

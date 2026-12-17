@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-const {spawnSync} = require('node:child_process');
+const {spawn} = require('node:child_process');
 const {readFileSync} = require('node:fs');
 const {createHash} = require('node:crypto');
 const {join} = require('node:path');
@@ -15,6 +15,21 @@ try {
 } catch {
   console.error('key-chat binary missing or checksum mismatch. Reinstall the exact qualified package.'); process.exit(1);
 }
-const result = spawnSync(binary, process.argv.slice(2), {stdio: 'inherit'});
-if (result.error) { console.error('Unable to start key-chat.'); process.exit(1); }
-process.exit(result.status ?? 1);
+// A supervisor may signal only the npm launcher. Forward shutdown to the
+// native listener so it cannot keep running with the state directory locked.
+const child = spawn(binary, process.argv.slice(2), {stdio: 'inherit'});
+for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
+  process.on(signal, () => child.kill(signal));
+}
+child.on('error', () => {
+  console.error('Unable to start key-chat.');
+  process.exitCode = 1;
+});
+child.on('exit', (code, signal) => {
+  if (signal) {
+    process.removeAllListeners(signal);
+    process.kill(process.pid, signal);
+  } else {
+    process.exitCode = code ?? 1;
+  }
+});

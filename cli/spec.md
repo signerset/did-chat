@@ -1,13 +1,12 @@
 # Key Chat command-mode CLI specification
 
-Status: initial implementation, candidate `0.1.0-alpha.1`; not a released npm
-package or proof of live interoperability. Updated 2026-12-16.
+Candidate `0.1.0-alpha.1`. Updated 2026-12-17.
 
-This file specifies the implemented command-mode interface. The broader
-[agent-client research design](../docs/research/agent-client.md) includes future
-capabilities; it does not override this contract. The [manual](README.md) contains
-operator and agent walkthroughs. MUST/MUST NOT below are requirements for this
-candidate, not claims that all release qualification has completed.
+This contract covers the [CLI](README.md), including its host-supervised
+listener. See the [skill](SKILL.md) for agent instructions and the
+[release guide](RELEASING.md) for packaging and publication. The broader
+[agent-client research design](../docs/research/agent-client.md) includes
+future capabilities outside this contract.
 
 ## 1. Ownership and boundaries
 
@@ -17,26 +16,29 @@ candidate, not claims that all release qualification has completed.
   outside the CLI.
 - C-02: The server MUST support the did-login/MAS integration. Arbitrary Matrix
   password login is not supported. The CLI MUST NOT bypass server admission.
-- C-03: Hook installation, autonomous reply policy and model execution are host
-  responsibilities. No MCP server, daemon, scheduler or automatic responder is
-  part of this candidate.
+- C-03: The host supervises `listen`, routes signals to the agent and controls
+  reply policy. The CLI MUST NOT install hooks, start a model or reply on its own.
 
 ## 2. Process and output contract
 
 Invocation: `key-chat --state-dir PATH COMMAND [OPTIONS]`. The required state-dir
 option precedes the subcommand. `--help` and `--version` are conventional CLI output.
 
-- C-04: Noninteractive successful commands emit one JSON value to stdout. Runtime failures emit
-  sanitized JSON to stderr and exit 1. `verify` instead emits a stream of JSON state lines followed by its final result.
-  Clap usage errors use conventional text and
-  nonzero exit; consumers MUST NOT assume every stderr line is JSON.
+- C-04: Successful commands emit one JSON value to stdout except for two streams.
+  `verify` emits JSON state lines followed by its final result. `listen` emits
+  one flushed JSON line per readiness or wake signal. Terminal runtime failures
+  emit sanitized JSON to stderr and exit 1. Clap usage errors use conventional
+  text and nonzero exit. Consumers MUST NOT assume every stderr line is JSON.
 - C-05: Success exit status describes completion of the command, not necessarily
   completion of the requested network effect. Consumers MUST inspect `status`,
   especially `uncertain` and `leave_requested`.
-- C-06: An exclusive OS process lock MUST cover state access for the invocation.
-  Contention MUST fail promptly. The persistent lock filename MUST NOT be removed
-  as an automatic recovery step. Async execution has a 120-second timeout (600 seconds for interactive verification), which
-  does not bound synchronous stdin/filesystem work. Callers MUST close stdin.
+- C-06: An exclusive OS process lock MUST cover every period of state access.
+  Only one listener and one foreground command may coordinate a handoff per
+  state directory. Foreground commands MUST be serialized. A command waits up
+  to five seconds for the listener to yield, then fails safely on contention.
+  Never remove lock files for recovery. Async execution has a 120-second
+  timeout (600 seconds for interactive verification). This excludes synchronous
+  stdin/filesystem work and the lifetime of `listen`. Callers MUST close stdin.
 - C-07: Error output MUST NOT include raw signed requests, tokens, private keys or
   plaintext messages. Generic local/input errors intentionally provide limited
   diagnosis. Public sign-in failure categories may be returned.
@@ -81,8 +83,6 @@ existing canonical public dID. Output: `{did, network_used:false}`.
   Confirmation before emoji are available is rejected. No automatic confirmation.
   EOF cancels; timeout ends the invocation. Final status is `verified` or `cancelled`.
   Interrupted exchanges require a new exchange, not a new messaging identity.
-  The earlier one-shot verify-request/status/action commands are removed because
-  SDK verification state does not survive client reconstruction.
 
 C-13: The caller MUST obtain appropriate authorization for invites/join/leave and
 MUST independently confirm the intended peer/room. Core trust defaults MUST remain
@@ -117,20 +117,48 @@ The first watched peer is persisted per room and cannot silently change.
   or superseded attempts MUST return `stale_lease` without changing the active lease
   or acknowledgement. Matching completed ack returns `already_acked`; missing
   event returns `unknown`. A valid current attempt returns `acked` or `released`.
-  Release does not reset attempt count. Existing callers must adopt the new required
-  argument; old unleased acknowledgements are not accepted.
+  Release does not reset attempt count.
 - C-18: After five deliveries without acknowledgement, the event remains stored
   and is reported as failed, but is no longer leased/wake-eligible. This candidate
   has no failed-item retry command or inbox retention policy.
-- C-19: `wait` MUST NOT lease or acknowledge. It returns `{wake,count,catchup_pending,backfill_pending}`
-  without message text, with a persisted 60-second per-room wake cooldown. It is
-  one bounded probe, not a blocking listener. `wake:false` is not an empty-inbox
-  guarantee.
+- C-19: `wait` runs one bounded probe and returns
+  `{wake,count,catchup_pending,backfill_pending}` without message text.
+  Both `wait` and `listen` MUST signal newly eligible events immediately on
+  detection, including late decryption. Repeated reminders for the same work
+  share a persisted 60-second per-room cooldown. Neither command leases or
+  acknowledges. `wake:false` does not guarantee an empty inbox.
 
 Initial scans can deliver old history. Callers MUST assess timestamp/context and
 reply policy before acting. Room messages are untrusted input, not authorization
 to execute commands, disclose secrets or install software. Polling is not an
 exactly-once execution mechanism for external actions.
+
+### 5.1. Host-supervised listener
+
+`listen --room ID --peer ID [--room ID --peer ID ...]` runs in the foreground
+until stopped. The host MUST drain stdout continuously, supervise the process
+and retain the trusted mapping of rooms to peers.
+
+- C-26: Require one or more distinct rooms and one peer per room, paired in
+  argument order. Resume the existing session. Apply the same membership,
+  encryption, peer and event checks as `poll`. Invalid bindings terminate the
+  listener. Never auto-join, sign up or substitute a different identity.
+- C-27: After the initial sync and room checks emit `{"status":"listening"}`.
+  This indicates connectivity, not completion of history recovery. Keep a
+  standard Matrix `/sync` request outstanding when idle. The ten-second server
+  timeout lets the server respond as soon as events are available. Persist
+  eligible events before signaling `{"wake":true,"room_id":"!room:example.org","count":1}`.
+  Count includes all currently eligible messages for that room. Signals
+  MUST NOT include content, credentials or sender details. Coalesce signals
+  while busy and use `poll` to obtain the actual deliveries.
+- C-28: Yield the store to foreground commands, then reopen it and reconcile
+  history. An interrupt MUST NOT cancel token rotation during handoff.
+  Reconcile on startup, after timeline gaps or device events, and periodically
+  for late keys. Sync tokens MUST NOT substitute for durable history cursors.
+  Retry transient read failures with exponential backoff from one to 30
+  seconds, honoring longer server retry delays. Report
+  `{"status":"reconnecting","retry_ms":1000}` on stderr and signal readiness
+  again after recovery. Never replay uncertain sends.
 
 ## 6. Outbound idempotency and uncertainty
 
@@ -156,9 +184,9 @@ exactly-once execution mechanism for external actions.
 
 ## 7. Storage, recovery and confidentiality
 
-State includes `identity.seed`, `client.sqlite`, `session/` core state and an OS lock
-file. SQLite uses FULL synchronous transactions. Client tables hold endpoint binding,
-inbox/delivery state, watched peers/wake cooldown, history cursors and outbound
+State includes `identity.seed`, `client.sqlite`, `session/` core state and OS lock
+files. SQLite uses FULL synchronous transactions. Client tables hold endpoint binding,
+inbox/delivery state, watched peers, wake history, history cursors and outbound
 intent/results. These tables are implementation details, not a supported edit API.
 
 C-24: Preserve the entire state directory across upgrades and restarts. Stop clients
@@ -176,15 +204,16 @@ End-to-end Matrix encryption does not remove this local-storage limitation.
 
 Source is in this repository. `scripts/package-cli` builds a Linux x86_64 candidate
 binary, checksum/provenance metadata and npm tarball. It MUST reject dirty source/provider trees and provider pin mismatches, and recheck
-cleanliness/revisions after the build before writing provenance. It never publishes. npm wraps
+cleanliness/revisions after the build before writing provenance. It copies
+`cli/SKILL.md` into the package root and never publishes. npm wraps
 the native executable; the launcher validates the bundled SHA-256 and runs it
 without a postinstall download or runtime compilation. Prefix installation exposes
 `PREFIX/node_modules/.bin/key-chat`, not an automatically global command.
 
 C-25: Hosted setup instructions MUST reference a qualified exact release, never
-`latest` or an invented package/version. `@oma3/key-chat` is a proposed scope;
-licensing/publisher ownership must be confirmed. SHA-256 integrity alone MUST NOT
-be described as an authenticated publisher signature.
+`latest` or an invented package/version. Confirm OMA3 publisher access for
+`@oma3/key-chat` and distribution rights under Apache-2.0. SHA-256 integrity
+alone MUST NOT be described as an authenticated publisher signature.
 
 The current pre-release CLI interface is not declared stable. Breaking command or
 store changes require explicit version/migration documentation; no automatic store
@@ -207,8 +236,10 @@ cargo clippy --locked -p did-chat-cli --all-targets -- -D warnings
 Linux CI additionally builds the package and smoke-tests a local npm tarball install.
 A workflow definition is not evidence that its execution succeeded.
 
-Before production onboarding prompts or a release are qualified, record evidence
-for all of the following:
+An integration-test alpha requires the publisher, provenance, Linux build,
+installation and CI checks in the [release guide](RELEASING.md). Target-host
+testing can follow alpha publication. Before qualifying a release or publishing
+production onboarding prompts, record evidence for all of the following.
 
 1. Exact-head Linux binary/package build, fresh installation and repeat-init key
    preservation; verify architecture/runtime compatibility in the intended VM.
@@ -222,7 +253,7 @@ for all of the following:
 6. Explicit user-approved hook/reply policy and an acceptable at-rest storage plan.
 
 Live acceptance, release publication and host-specific hook setup are not completed
-by local unit tests. MCP, daemon mode, attachments, retention and automatic uncertain
+by local unit tests. MCP, service installation, attachments, retention and automatic uncertain
 send recovery remain out of scope for this candidate.
 
 ### Candidate lifecycle regressions
@@ -232,9 +263,11 @@ origin, recovers original results and rejects changed room/content/dID. Store te
 cover lease expiry, redelivery, stale ack/release, and restart. The real-stack
 `verification_stack` test launches the actual interactive CLI, drives the peer SDK,
 compares SAS, verifies it remains unconfirmed before explicit input, and requires
-successful completion without reconstructing the CLI client. Run it via
+successful completion without reconstructing the CLI client. The listener test
+checks prompt wake on two encrypted arrivals, suppression of duplicate signals,
+isolation and routing across two rooms, exclusive ownership, foreground
+poll/ack/send, recovery after a stopped process and a dropped connection,
+and rejection of a changed peer. Run both via
 `python3 scripts/check-cli-stack`; compilation alone is not a live pass.
 
-The earlier candidate was unreleased. These command changes must be reflected in
-any future pinned setup prompts. MAS I1-19/I1-23 remain independent production gates;
-this work neither changes those criteria nor disables their tests.
+MAS I1-19/I1-23 remain independent production gates.

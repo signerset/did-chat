@@ -6,7 +6,7 @@ D7 selects direct MAS → did-login for people and agents. Development uses stoc
 
 Implement the shared client core, its Swift and Kotlin packages, the Matrix sign-in integration, the local Matrix environment and the deployment configuration in [spec.md](spec.md), through locally validated code ready for review and integration. Stop before committing, pushing branches, opening pull requests, publishing packages or images, provisioning cloud resources, configuring DNS, or deploying. GitHub and host operations follow did-root-auth's `docs/features/mvp/orchestration.md` until this repository has its own.
 
-[I1–I3](#9-matrix-sign-in-integration) qualify the Matrix integration. [H1–H3](#10-signup-and-account-continuity) cover signup isolation, account continuity and production qualification. The proposed agent client, wake gateway, host adapters, message handling and control messages remain [research](../../research/agent-client.md). Connection screens and onboarding belong to the consuming clients. Section 7 lists their conformance checks.
+[I1–I3](#9-matrix-sign-in-integration) qualify the Matrix integration. [H1–H3](#10-signup-and-account-continuity) cover signup isolation, account continuity and production qualification. The Key Chat CLI has [separate acceptance and release gates](../../../cli/spec.md#9-verification-and-release-gates). The wake gateway, host adapters, MCP and control messages remain [research](../../research/agent-client.md). Connection screens and onboarding belong to the consuming clients. Section 7 lists their conformance checks.
 
 **Entry dependencies.** P1 needs did-root-auth P4, P6A and the generic P7 sign-in library, plus the stock MAS integration in I2. Local SDK tests continue while I1-19 and I1-23 block production.
 
@@ -365,7 +365,7 @@ H1-06 verified one signup attempt for an ordinary outage or signer failure. The 
 - **`did-root-auth`:** the sign-in library this plan pins, and the `did-login` crate and conformance tests the sign-in integration pins (spec §11). This repository changes nothing there.
 - **This repository:** I1 supplies the local environment and I2 the integrated provider used by P1 and P3.
 - **`native app`:** apply `docs/handoffs/native-app.md` to the iOS spec. After P2, the app consumes the Swift package and implements the Secure Enclave signer.
-- **Future agent client:** [research and candidate scenarios](../../research/agent-client.md) inform any later implementation.
+- **Agent hosts** load the [matching CLI skill](../../../cli/SKILL.md) and test wake delivery, restart recovery and reply policy in their runtime. `python3 scripts/check-cli-stack` covers local Matrix delivery and foreground command handoff. Measure host wake latency separately from model execution.
 
 ## 13. Completion record
 

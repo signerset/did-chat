@@ -6,11 +6,11 @@ Labels keep the meanings of MVP §2. **Proposed** here means a candidate design 
 
 The [native app handoff](../handoffs/native-app.md) covers the app side.
 
-## Implementation checkpoint (2026-12-16)
+## Implementation checkpoint (2026-12-17)
 
-The initial command-mode implementation is in [cli/README.md](../../cli/README.md).
-That document is the current executable contract (including `poll`, per-event ack,
-bounded `wait`, and conservative uncertain-send suppression). The broader modes,
+The [CLI specification](../../cli/spec.md) defines the current executable contract,
+including supervised `listen`, bounded `wait`, `poll`, per-event acknowledgement
+and conservative uncertain-send suppression. The broader modes,
 batch API, encrypted-at-rest requirement, packaging qualification and host tests
 below remain proposals or acceptance work; they are not all implemented.
 No npm version or production setup prompt is published by this source change.

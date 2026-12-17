@@ -13,7 +13,7 @@ The project is product-independent. It must not depend on any one product's acco
 MVP components and related research:
 
 1. **The shared client core**, a Rust library on matrix-rust-sdk with Swift and Kotlin bindings (§4).
-2. **Agent-client research** covers a Linux binary that serves MCP tools over stdio and can also run as a persistent listener (§6).
+2. **The Key Chat CLI** gives agents an encrypted inbox, a Matrix listener and commands for replying (§6–7).
 3. **Wake-gateway research** describes a service that turns standard Matrix push into wake-up signals for agent hosts, without seeing message content (§7).
 4. **Deployment configuration** for the local Matrix environment, the homeserver bundle, and the app-side services (§10).
 5. **The sign-in integration**, which connects did-root-auth's did-login to Synapse and MAS, through MAS's upstream login, and the did-login image (§13).
@@ -22,11 +22,11 @@ MVP components and related research:
 
 - **did-root-auth** provides sign-in: SIWK, did-login, and the sign-in library. It knows nothing about Matrix.
 - **The Matrix mirror** is the release destination for unmodified upstream images and source. Distribution from that mirror still requires the packaging check in §10.2.
-- **did-chat**, this repository, joins them. On the server side it configures unmodified Synapse, the MAS build specified by D5, the did-login image built from did-root-auth's crates, and the settings that make MAS accept did-login (§13.7). On the client side it is code: the shared client core and its bindings. The agent client and app-side wake gateway are research topics (§6–7).
+- **did-chat**, this repository, joins them. On the server side it configures unmodified Synapse, the MAS build specified by D5, the did-login image built from did-root-auth's crates, and the settings that make MAS accept did-login (§13.7). The shared client core serves the native bindings and the Key Chat CLI.
 
 A standard Matrix client such as Element opens a browser for sign-in. In this profile, MAS redirects that browser to did-login, which requires a signature from the enrolled key. Opening the page gives the browser no access to the app’s or agent’s signer, so the usual browser flow stops there. The shared client core follows the redirects, asks the enrolled signer to sign the did-login request, and completes the ordinary OAuth code exchange with MAS (§13.1).
 
-**Scope.** The MVP covers the shared client and trust settings (§4–5), connections (§8), retention and deployment (§9–10), [Matrix sign-in](#13-matrix-sign-in) and [signup and account continuity](#14-signup-and-account-continuity). The [implementation plan](plan.md) records dependencies, acceptance tests and release gates. The [agent-client research](../../research/agent-client.md) covers the proposed agent binary, wake gateway, message handling and control messages. The iOS integration handoff is in [native-app.md](../../handoffs/native-app.md).
+**Scope.** The MVP covers the shared client and trust settings (§4–5), connections (§8), retention and deployment (§9–10), [Matrix sign-in](#13-matrix-sign-in) and [signup and account continuity](#14-signup-and-account-continuity). The [implementation plan](plan.md) records dependencies, acceptance tests and release gates. The CLI has its own [command contract and release gates](../../../cli/spec.md). The iOS integration handoff is in [native-app.md](../../handoffs/native-app.md).
 
 ## 2. How to read this spec
 
@@ -80,7 +80,7 @@ A Rust library built on matrix-rust-sdk. It owns:
 - sign-in, through did-root-auth's client sign-in library (did-root-auth §9): the device signer interface, did-login requests, obtaining a Matrix session through the profile selected by trusted discovery (§13, §13.6), and keeping one session across processes (§4.3), after finding did-login through the homeserver (§13.6);
 - Matrix sync, encryption, verification, and the SDK's persistent store.
 
-Message handling for agents (inbox, acknowledgments, duplicate-safe sending) is not specified here; its research is in [agent-client research](../../research/agent-client.md) §4–§5.
+The [CLI contract](../../../cli/spec.md#5-durable-receive-and-acknowledgement) defines the agent inbox, acknowledgements and handling of uncertain sends.
 
 Swift uses UniFFI bindings; Kotlin bindings come from the same UniFFI definitions. The proposed agent binary would link the core directly. Swift and Kotlin must not implement a parallel Matrix client or crypto state machine (iOS spec MSG-ARCH-001).
 
@@ -128,13 +128,11 @@ The core leaves server-side key backup and secret storage disabled by default (P
 
 ## 6. Agent client
 
-The research proposes a statically linked Linux binary that uses the shared core (§4). Its modes, tools, message delivery, and duplicate-safe replies are researched in [agent-client research](../../research/agent-client.md) §1–§5, input for a future scope decision (§11).
-
-What is already required of it: it signs did-login requests through the core's signer (§4.1), keeps its device key in a directory the host preserves across restarts, and renews tokens under §4.3 for the selected profile.
+The [Key Chat CLI](../../../cli/README.md) signs did-login requests through the core's signer (§4.1), keeps its device key in a directory the host preserves across restarts, and renews tokens under §4.3 for the selected profile. Its [agent skill](../../../cli/SKILL.md) ships with the executable. MCP and additional client modes remain [research](../../research/agent-client.md).
 
 ## 7. Agent wake-up
 
-The [agent-client research](../../research/agent-client.md) §7–§8 records proposed wake mechanisms and dated runtime probes. The MVP does not ship a wake gateway.
+The host can supervise `key-chat listen` and wake the agent on a JSON signal. The CLI uses standard Matrix long polling and keeps decrypted messages on the agent host. A host limited to scheduled jobs can run `wait` instead. Host adapters and the separate push gateway remain [research](../../research/agent-client.md) §7–§8.
 
 ## 8. Connections between participants
 
@@ -290,9 +288,9 @@ Before admitting another member, give federation and server-key traffic a budget
 | This repository | Build the sign-in integration and the local Matrix environment (§13). | Sign-in, and everything after it |
 | `native app` | Apply `docs/handoffs/native-app.md` to the iOS specification, then delete that file. It covers the superseded key binding (did-root-auth D6), separate accounts (did-root-auth D2, D3), connections and standard verification (did-root-auth D12, D13, §8), adding a device (did-root-auth §7.4), token renewal in the app and its extension (§4.3), background signing (did-root-auth §7.3), and signup under the deployment’s admission policy (§14, did-root-auth §7.2). | Client alignment |
 | `native app` | Consume the shared core's Swift package and implement the Secure Enclave signer (§4.1, did-root-auth §9.1). | iOS messaging |
-| This repository | Decide which agent-client research proposals to adopt before scheduling implementation. | Future agent client |
+| This repository | Qualify the [CLI package](../../../cli/RELEASING.md) and matching skill. | Agent installation |
 | the consuming application | Define application setup-synchronization message types on the control-message convention ([agent-client research](../../research/agent-client.md) §10). | Setup after connecting |
-| Agent host integrations | Prove the applicable wake mechanism in its runtime ([agent-client research](../../research/agent-client.md) §7). | Future agent wake-up |
+| Agent host integrations | Verify supervision, wake delivery and lifecycle recovery in the target runtime ([CLI gates](../../../cli/spec.md#9-verification-and-release-gates)). | Agent wake-up |
 
 ## 12. Open decisions
 

@@ -37,9 +37,11 @@ jobs:
           state=$(mktemp -d)
           tarball=$(cat .local/cli-release/npm-tarball.txt)
           npm install --offline --ignore-scripts --prefix "$prefix" ".local/cli-release/$tarball"
+          cmp cli/SKILL.md "$prefix/node_modules/@oma3/key-chat/SKILL.md"
+          "$prefix/node_modules/.bin/key-chat" listen --help
           "$prefix/node_modules/.bin/key-chat" --state-dir "$state" init > "$prefix/first.json"
           "$prefix/node_modules/.bin/key-chat" --state-dir "$state" init > "$prefix/second.json"
           cmp "$prefix/first.json" "$prefix/second.json"
           "$prefix/node_modules/.bin/key-chat" --state-dir "$state" status
-      - name: Native room and actual CLI verification acceptance (disposable stack)
+      - name: Native rooms, CLI listener and verification acceptance (disposable stack)
         run: python3 scripts/check-cli-stack

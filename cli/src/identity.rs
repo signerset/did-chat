@@ -70,7 +70,7 @@ pub fn private_file(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub fn lock(dir: &Path) -> Result<File> {
+pub fn lock_file(dir: &Path, name: &str) -> Result<File> {
     if !dir.exists() {
         fs::DirBuilder::new()
             .recursive(true)
@@ -81,7 +81,7 @@ pub fn lock(dir: &Path) -> Result<File> {
     if !m.is_dir() || m.permissions().mode() & 0o077 != 0 {
         return Err("state_directory_must_be_private".into());
     }
-    let p = dir.join("process.lock");
+    let p = dir.join(name);
     if p.exists() {
         private_file(&p)?;
     }
@@ -91,15 +91,58 @@ pub fn lock(dir: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(p)?;
-    f.try_lock().map_err(|_| "state_busy_retry_later")?;
+        .open(&p)?;
+    private_file(&p)?;
     Ok(f)
+}
+
+pub fn try_exclusive(file: &File) -> Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Announce the foreground command before waiting for the listener to
+/// hand off the store. Competing foreground commands still fail promptly.
+pub async fn foreground(dir: &Path) -> Result<(File, File)> {
+    let request = lock_file(dir, "foreground.lock")?;
+    let state = lock_file(dir, "process.lock")?;
+    if !try_exclusive(&request)? {
+        // The listener briefly probes this file while a sync is outstanding.
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        if !try_exclusive(&request)? {
+            return Err("state_busy_retry_later".into());
+        }
+    }
+    if !try_exclusive(&state)? {
+        if try_exclusive(&lock_file(dir, "listener.lock")?)? {
+            return Err("state_busy_retry_later".into());
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !try_exclusive(&state)? {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await
+        .map_err(|_| "state_busy_retry_later")??;
+    }
+    Ok((state, request))
 }
 use std::os::unix::fs::DirBuilderExt;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn lock(dir: &Path) -> Result<File> {
+        let state = lock_file(dir, "process.lock")?;
+        if !try_exclusive(&state)? {
+            return Err("state_busy_retry_later".into());
+        }
+        Ok(state)
+    }
     #[test]
     fn identity_survives_restart_and_is_canonical() {
         let dir = tempfile::tempdir().unwrap();

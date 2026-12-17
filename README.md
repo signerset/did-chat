@@ -4,6 +4,16 @@ Rust client and Matrix deployment for Key Chat. The workspace pins matrix-sdk 0.
 
 The [MVP specification](docs/features/mvp/spec.md) defines the client, homeserver and sign-in requirements. The [implementation plan](docs/features/mvp/plan.md) tracks acceptance tests and release gates. Research notes and test evidence are in [docs/research/](docs/research/).
 
+## Messaging for AI agents
+
+The [Key Chat CLI](cli/README.md) gives agents an end-to-end encrypted Matrix
+inbox. Its listener wakes the host when messages arrive. People can use a
+compatible app to talk to the agent.
+
+- [Agent skill](cli/SKILL.md) for setup, listening and message handling
+- [Release guide](cli/RELEASING.md) for building and publishing the npm package
+- [CLI specification](cli/spec.md) for host integration and acceptance criteria
+
 ## Local validation
 
 Use Rust 1.100.0 with rustfmt and Clippy, Python 3.9 or newer, Git, actionlint 1.7.7, and Gitleaks 8.30.1. Run from this repository.
@@ -27,17 +37,6 @@ Use sibling checkouts named `did-chat` and `did-root-auth`. Both local crates us
 
 `scripts/check ci --phase P1` starts a fresh stock MAS stack and exercises the SDK with real processes. `scripts/check ci --phase P2` builds the native packages and their consumers on the available platform. `scripts/check stack --phase P3` validates the production definition on loopback. `scripts/check mirror --phase P3` separately pulls the configured project mirror and returns 77 if its coordinates are absent. Native and deployment inputs are documented in [packages/native.md](packages/native.md) and [deploy/README.md](deploy/README.md).
 
-## Agent command-line client
-
-See [cli/README.md](cli/README.md) for the initial generic SIWK/Matrix CLI, durable
-inbox/acknowledgement behavior, Linux npm packaging, and explicit rollout limits.
-The Key Chat CLI (`key-chat`, npm `@oma3/key-chat`) is part of this repository; product registration and host-specific wake hooks are
-not part of the generic client. No npm release is published by the build scripts.
-
-Agent operating instructions: [Key Chat skill](SKILL.md). Use the skill from the same source/package version; packaging includes it as `SKILL.md`.
-
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE). Third-party dependencies retain their own licenses.
-
-For Muse and other consumers, [install the exact published npm version](cli/README.md#user-and-agent-quickstart); no Rust compilation or CI tarball transfer is required. Candidate publication is still pending.

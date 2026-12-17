@@ -7,6 +7,31 @@ fn cli(dir: &std::path::Path, command: &str) -> std::process::Output {
         .unwrap()
 }
 #[test]
+fn listener_requires_existing_identity_and_unambiguous_room_pairs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let listen = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_key-chat"))
+            .arg("--state-dir")
+            .arg(&dir)
+            .arg("listen")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    };
+    listen(&[]);
+    listen(&["--room", "!one", "--room", "!two", "--peer", "@a"]);
+    listen(&[
+        "--room", "!one", "--peer", "@a", "--room", "!one", "--peer", "@b",
+    ]);
+    assert!(!dir.exists());
+    listen(&["--room", "!one", "--peer", "@a"]);
+    assert!(!dir.join("identity.seed").exists());
+    assert!(!dir.join("session").exists());
+}
+#[test]
 fn installed_binary_reuses_identity_and_fails_closed_after_key_loss() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state");
