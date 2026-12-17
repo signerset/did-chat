@@ -20,6 +20,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1), home TEXT NOT NULL, namespace TEXT NOT NULL, did TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS inbox(room TEXT NOT NULL,event TEXT NOT NULL,sender TEXT NOT NULL,body TEXT,ts INTEGER NOT NULL,issue TEXT,ack INTEGER NOT NULL DEFAULT 0,lease INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(room,event));
           CREATE TABLE IF NOT EXISTS watches(room TEXT PRIMARY KEY,peer TEXT NOT NULL,wake INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS catchup(room TEXT PRIMARY KEY, frontier TEXT, target TEXT, cursor TEXT);
           CREATE TABLE IF NOT EXISTS scans(room TEXT PRIMARY KEY,cursor TEXT);
           CREATE TABLE IF NOT EXISTS outbox(key TEXT PRIMARY KEY,hash TEXT NOT NULL,event TEXT);")?;
         Ok(Self(db))
@@ -54,18 +55,77 @@ impl Store {
         save_cursor: bool,
     ) -> Result<()> {
         let tx = self.0.transaction()?;
-        for e in &page.entries {
-            if e.sender == owner || e.sender != peer {
-                continue;
-            }
-            tx.execute("INSERT INTO inbox(room,event,sender,body,ts,issue) VALUES(?1,?2,?3,?4,?5,?6)
-              ON CONFLICT(room,event) DO UPDATE SET body=excluded.body,issue=excluded.issue WHERE excluded.body IS NOT NULL AND inbox.body IS NULL",params![room,e.event_id,e.sender,e.body,e.timestamp_ms,e.decryption_issue])?;
-        }
+        Self::ingest_rows(&tx, room, page, owner, peer)?;
         if save_cursor {
             tx.execute("INSERT INTO scans VALUES(?1,?2) ON CONFLICT(room) DO UPDATE SET cursor=excluded.cursor",params![room,page.next])?;
         }
         tx.commit()?;
         Ok(())
+    }
+    fn ingest_rows(
+        db: &Connection,
+        room: &str,
+        page: &did_chat_core::HistoryPage,
+        owner: &str,
+        peer: &str,
+    ) -> Result<()> {
+        for e in &page.entries {
+            if e.sender == owner || e.sender != peer {
+                continue;
+            }
+            db.execute("INSERT INTO inbox(room,event,sender,body,ts,issue) VALUES(?1,?2,?3,?4,?5,?6)
+              ON CONFLICT(room,event) DO UPDATE SET body=excluded.body,issue=excluded.issue WHERE excluded.body IS NOT NULL AND inbox.body IS NULL",params![room,e.event_id,e.sender,e.body,e.timestamp_ms,e.decryption_issue])?;
+        }
+        Ok(())
+    }
+    pub fn catchup_cursor(&self, room: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row("SELECT cursor FROM catchup WHERE room=?1", [room], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+    // Frontier advances only when every page down to the previous frontier has
+    // been durably ingested. Independent from the older-history scan cursor.
+    pub fn catchup_page(
+        &mut self,
+        room: &str,
+        page: &did_chat_core::HistoryPage,
+        owner: &str,
+        peer: &str,
+    ) -> Result<bool> {
+        let tx = self.0.transaction()?;
+        let (frontier, target): (Option<String>, Option<String>) = tx
+            .query_row(
+                "SELECT frontier,target FROM catchup WHERE room=?1",
+                [room],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let target = target.or_else(|| page.entries.last().map(|e| e.event_id.clone()));
+        let complete = page.next.is_none()
+            || frontier
+                .as_ref()
+                .is_some_and(|id| page.entries.iter().any(|e| &e.event_id == id));
+        Self::ingest_rows(&tx, room, page, owner, peer)?;
+        let (new_frontier, new_target, cursor) = if complete {
+            (target.or(frontier), None, None)
+        } else {
+            (frontier, target, page.next.clone())
+        };
+        tx.execute("INSERT INTO catchup VALUES(?1,?2,?3,?4) ON CONFLICT(room) DO UPDATE SET frontier=excluded.frontier,target=excluded.target,cursor=excluded.cursor", params![room,new_frontier,new_target,cursor])?;
+        tx.commit()?;
+        Ok(complete)
+    }
+    pub fn peer(&self, room: &str) -> Result<String> {
+        Ok(self
+            .0
+            .query_row("SELECT peer FROM watches WHERE room=?1", [room], |r| {
+                r.get(0)
+            })?)
     }
     pub fn cursor(&self, room: &str) -> Result<Option<String>> {
         Ok(self
@@ -218,6 +278,63 @@ mod tests {
             }],
             next: Some("older".into()),
         }
+    }
+    fn history(high: usize, low: usize) -> HistoryPage {
+        let end = high.saturating_sub(50).max(low);
+        HistoryPage {
+            entries: (end..high)
+                .map(|n| HistoryEntry {
+                    event_id: format!("${n}"),
+                    sender: "peer".into(),
+                    body: Some(format!("message {n}")),
+                    timestamp_ms: n as u64,
+                    decryption_issue: None,
+                })
+                .collect(),
+            next: (end > low).then(|| end.to_string()),
+        }
+    }
+    #[test]
+    fn burst_over_page_and_budget_survives_restart_without_skipping_middle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        // Existing frontier, plus an unrelated older backfill cursor.
+        assert!(
+            s.catchup_page("room", &history(50, 0), "owner", "peer")
+                .unwrap()
+        );
+        s.set_cursor("room", Some("old-backfill".into())).unwrap();
+        let mut high = 1250;
+        // More than the 10-page budget arrives between invocations.
+        for _ in 0..10 {
+            let p = history(high, 0);
+            high = p.next.as_ref().unwrap().parse().unwrap();
+            assert!(!s.catchup_page("room", &p, "owner", "peer").unwrap());
+        }
+        drop(s);
+        let mut s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.cursor("room").unwrap().as_deref(), Some("old-backfill"));
+        loop {
+            let high = s.catchup_cursor("room").unwrap().unwrap().parse().unwrap();
+            if s.catchup_page("room", &history(high, 0), "owner", "peer")
+                .unwrap()
+            {
+                break;
+            }
+        }
+        assert_eq!(s.pending("room", 10000).unwrap(), 1250);
+        // Another >50 burst while old catch-up was in flight: a new pass starts
+        // at the head, reaches the committed frontier, and deduplicates overlap.
+        let mut high = 1400;
+        loop {
+            let p = history(high, 0);
+            if s.catchup_page("room", &p, "owner", "peer").unwrap() {
+                break;
+            }
+            high = s.catchup_cursor("room").unwrap().unwrap().parse().unwrap();
+        }
+        assert_eq!(s.pending("room", 10000).unwrap(), 1400);
+        assert!(s.catchup_cursor("room").unwrap().is_none());
     }
     #[test]
     fn restart_leases_ack_and_late_keys() {

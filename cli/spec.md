@@ -86,19 +86,24 @@ based on a name, incoming event or tool availability is permitted.
 ## 5. Durable receive and acknowledgement
 
 `poll --room ID --peer ID [--limit N]` and `wait --room ID --peer ID` first sync and
-require a joined encrypted room and a joined exact peer other than this identity.
+require a joined encrypted room containing exactly the joined owner and pinned
+peer, with no additional joined or invited members.
 The first watched peer is persisted per room and cannot silently change.
 
-- C-14: Every collection MUST inspect the newest history page (50 events), then
-  resume a durable backward scan for up to ten further pages. Events and scan
-  progress MUST be transactionally persisted. `backfill_pending` reports remaining
-  scan work. Completed scans cycle on later calls for late-key recovery.
+- C-14: Forward catch-up MUST scan from the head to the last completed frontier,
+  with its own persisted target/cursor and a ten-page budget per invocation. An
+  unfinished pass MUST resume after restart; the frontier advances only after the
+  previous frontier (or history end) is reached. Page events and progress MUST
+  commit atomically. A separate backward-history scan MUST NOT replace that cursor.
+  `catchup_pending` and `backfill_pending` report the respective remaining work.
+  History scans cycle on later calls for late-key recovery. Pages contain up to 50
+  events; the core returns entries in chronological order within each page.
 - C-15: Inbox identity is `(room,event)`. Only events from the selected peer are
   ingested. Owner/other-peer events MUST NOT become actionable inbox work. Replayed
   history MUST NOT clear acknowledgement; later decryption may populate text.
 - C-16: Poll leases 1–100 eligible events (default 20) for 600 seconds and increments
   delivery count. Output includes `messages[]`, `lease_expires_at` (Unix seconds),
-  and `backfill_pending`. Each message has `message_id`, `room_id`, `sender`, `text`,
+  `catchup_pending` and `backfill_pending`. Each message has `message_id`, `room_id`, `sender`, `text`,
   `sent_at_ms` (Unix milliseconds), `delivery_count`, `untrusted:true`.
 - C-17: Fetch/sync/lease MUST NOT acknowledge processing. `ack --room --event` is
   local and idempotent: status `acked`, `already_acked`, or `unknown`.
@@ -107,7 +112,7 @@ The first watched peer is persisted per room and cannot silently change.
 - C-18: After five deliveries without acknowledgement, the event remains stored
   and is reported as failed, but is no longer leased/wake-eligible. This candidate
   has no failed-item retry command or inbox retention policy.
-- C-19: `wait` MUST NOT lease or acknowledge. It returns `{wake,count,backfill_pending}`
+- C-19: `wait` MUST NOT lease or acknowledge. It returns `{wake,count,catchup_pending,backfill_pending}`
   without message text, with a persisted 60-second per-room wake cooldown. It is
   one bounded probe, not a blocking listener. `wake:false` is not an empty-inbox
   guarantee.
@@ -122,7 +127,10 @@ exactly-once execution mechanism for external actions.
 `send --room ID --idempotency-key ID` reads nonempty UTF-8 text from stdin, at most
 65,536 bytes. Key length is 1–256 bytes as measured by Rust string length.
 
-- C-20: Commit an intent keyed by idempotency key and a hash of room/content before
+- C-20: Sending MUST require a persisted exact peer binding and reject changed or
+  group membership. Check after synchronization and again inside the serialized
+  core send operation after its final sync, before selecting encryption recipients.
+  This cannot guarantee future server membership state. Commit an intent keyed by idempotency key and a hash of room/content before
   core send. Reusing the key with changed content or room MUST fail.
 - C-21: Persist successful event ID; return `{status:"sent",event_id,duplicate:false}`.
   Repetition returns the same event ID with `duplicate:true` without retransmission.
@@ -155,7 +163,8 @@ End-to-end Matrix encryption does not remove this local-storage limitation.
 ## 8. Distribution and versioning
 
 Source is in this repository. `scripts/package-cli` builds a Linux x86_64 candidate
-binary, checksum/provenance metadata and npm tarball. It never publishes. npm wraps
+binary, checksum/provenance metadata and npm tarball. It MUST reject dirty source/provider trees and provider pin mismatches, and recheck
+cleanliness/revisions after the build before writing provenance. It never publishes. npm wraps
 the native executable; the launcher validates the bundled SHA-256 and runs it
 without a postinstall download or runtime compilation. Prefix installation exposes
 `PREFIX/node_modules/.bin/did-chat`, not an automatically global command.

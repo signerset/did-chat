@@ -25,6 +25,8 @@ jobs:
           token: ${{ secrets.DID_ROOT_AUTH_READ_TOKEN || github.token }}
       - name: Test CLI persistence and binary commands
         run: cargo test --locked -p did-chat-cli
+      - name: Test clean-source provenance guards
+        run: python3 scripts/test_package_cli.py
       - name: Build direct binary and npm tarball
         run: python3 scripts/package-cli
       - name: Install tarball offline and check identity continuity

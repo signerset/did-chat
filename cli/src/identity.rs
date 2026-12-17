@@ -103,6 +103,7 @@ mod tests {
     #[test]
     fn identity_survives_restart_and_is_canonical() {
         let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let _lock = lock(dir.path()).unwrap();
         let first = Identity::load(dir.path(), true).unwrap().did().unwrap();
         assert_eq!(
@@ -130,6 +131,7 @@ mod tests {
     #[test]
     fn concurrent_processes_and_unsafe_files_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let _guard = lock(dir.path()).unwrap();
         assert!(lock(dir.path()).is_err());
         let _ = Identity::load(dir.path(), true).unwrap();
@@ -141,8 +143,16 @@ mod tests {
         assert!(Identity::load(dir.path(), false).is_err());
     }
     #[test]
+    fn public_directory_is_rejected_without_weakening_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(lock(dir.path()).is_err());
+        assert!(!dir.path().join("identity.seed").exists());
+    }
+    #[test]
     fn symlink_identity_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let target = dir.path().join("target");
         fs::write(&target, [0u8; 32]).unwrap();
         std::os::unix::fs::symlink(target, dir.path().join("identity.seed")).unwrap();

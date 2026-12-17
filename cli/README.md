@@ -184,9 +184,11 @@ retry later, not run overlapping clients. The hook does not hold any credentials
 it invokes the CLI with its private state directory. Runtime-managed hook setup
 and reply permissions remain host-specific and require the host's normal consent.
 
-SQLite transactions persist inbox rows and per-room backwards history cursors.
-Every poll first inspects the newest page, then up to ten older pages from the saved
-cursor. `backfill_pending` means older history is still being scanned. Completed
+SQLite transactions persist inbox rows and two independent cursors. Forward catch-up
+starts at the newest page and scans back to the last completed frontier, up to ten
+pages per call; an unfinished pass resumes after restart without advancing that
+frontier. A separate history pass reads the newest page plus up to ten older pages.
+`catchup_pending` reports unfinished forward work. `backfill_pending` means older history is still being scanned. Completed
 scans cycle on later polls to recover late room keys. This favors correctness over
 large-room efficiency; qualify traffic before sustained polling. Old peer messages
 may therefore be delivered on first setup; callers must use timestamps/context and
@@ -197,6 +199,11 @@ room/event; leases survive restarts and become available after expiration. After
 five deliveries without acknowledgement, an item remains in the database and is
 reported as failed; it no longer wakes the agent. Explicit ack remains idempotent.
 The first peer selected for a room is fixed; it cannot silently switch to another.
+Polling and sending require exactly the owner and pinned peer to be joined, with
+no extra joined or invited members. Sending to an unbound room is rejected; first
+bind it with an explicit poll/wait or create it using invite. The core rechecks
+membership after its final sync before encryption. This is a current-state check,
+not a guarantee against future server membership changes.
 
 ## Security and rollout limitations
 
@@ -219,6 +226,9 @@ The first peer selected for a room is fixed; it cannot silently switch to anothe
   command-mode release. They must not be advertised in setup instructions.
 
 ## Packaging
+
+Release builds reject dirty source/provider checkouts and a provider revision that
+differs from its pin, checking source cleanliness again after building.
 
 On Linux x86_64 run `python3 scripts/package-cli`. It builds with Cargo.lock, verifies the
 ELF and SHA-256, and produces a direct binary plus npm tarball under

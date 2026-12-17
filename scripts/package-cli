@@ -3,6 +3,15 @@
 import hashlib, json, os, platform, shutil, subprocess
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
+def clean_revision(path):
+    if subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],cwd=path,text=True).strip():
+        raise SystemExit('Refusing release build: source tree is dirty: '+str(path))
+    return subprocess.check_output(['git','rev-parse','HEAD'],cwd=path,text=True).strip()
+source_revision = clean_revision(ROOT)
+provider_path = ROOT.parent/'did-root-auth'
+provider_revision = clean_revision(provider_path)
+if provider_revision != (ROOT/'deploy/did-root-auth.rev').read_text().strip():
+    raise SystemExit('Refusing release build: provider revision differs from pin')
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     raise SystemExit('Build and qualify this package on Linux x86_64, not a cross-platform placeholder.')
 subprocess.run(['cargo','build','--locked','--release','-p','did-chat-cli'],cwd=ROOT,check=True)
@@ -19,5 +28,7 @@ digest=hashlib.sha256(binary.read_bytes()).hexdigest()
 subprocess.run(['npm','pack','--pack-destination',str(out)],cwd=package,check=True)
 shutil.copy2(binary,out/'did-chat-linux-x86_64')
 (out/'SHA256SUMS').write_text(digest+'  did-chat-linux-x86_64\n')
-(out/'provenance.json').write_text(json.dumps({'source':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'provider':(ROOT/'deploy/did-root-auth.rev').read_text().strip(),'target':'x86_64-unknown-linux-gnu','sha256':digest},indent=2)+'\n')
+if clean_revision(ROOT) != source_revision or clean_revision(provider_path) != provider_revision:
+    raise SystemExit('Source changed during release build; artifacts are not qualified')
+(out/'provenance.json').write_text(json.dumps({'source':source_revision,'provider':provider_revision,'target':'x86_64-unknown-linux-gnu','sha256':digest},indent=2)+'\n')
 print('Artifacts prepared, not signed or published:',out)

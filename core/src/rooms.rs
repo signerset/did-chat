@@ -282,3 +282,66 @@ mod leave_tests {
         );
     }
 }
+
+/// Exactly two joined participants, with no outstanding invitations. Display
+/// names are never consulted. This is a current-state check, not a guarantee
+/// against later server membership changes.
+pub fn validate_direct_members(owner: &str, peer: &str, members: &[RoomMember]) -> Result<()> {
+    if owner == peer
+        || members.len() != 2
+        || !members
+            .iter()
+            .any(|m| m.user_id == owner && m.membership == RoomMembership::Joined)
+        || !members
+            .iter()
+            .any(|m| m.user_id == peer && m.membership == RoomMembership::Joined)
+    {
+        return Err(Error::Room);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod direct_members_tests {
+    use super::*;
+    fn member(id: &str, membership: RoomMembership) -> RoomMember {
+        RoomMember {
+            user_id: id.into(),
+            display_name: Some("same name".into()),
+            membership,
+        }
+    }
+    #[test]
+    fn exact_peer_required_and_extra_invited_or_joined_rejected() {
+        use RoomMembership::*;
+        let valid = vec![member("owner", Joined), member("peer", Joined)];
+        assert!(validate_direct_members("owner", "peer", &valid).is_ok());
+        for state in [Joined, Invited] {
+            assert!(
+                validate_direct_members(
+                    "owner",
+                    "peer",
+                    &[
+                        member("owner", Joined),
+                        member("peer", Joined),
+                        member("third", state)
+                    ]
+                )
+                .is_err()
+            );
+        }
+        for state in [Invited, Left, Banned, Unknown] {
+            assert!(
+                validate_direct_members(
+                    "owner",
+                    "peer",
+                    &[member("owner", Joined), member("peer", state)]
+                )
+                .is_err()
+            );
+        }
+        assert!(validate_direct_members("owner", "other", &valid).is_err());
+        assert!(validate_direct_members("owner", "owner", &valid).is_err());
+        assert!(validate_direct_members("owner", "peer", &[member("peer", Joined)]).is_err());
+    }
+}

@@ -148,18 +148,20 @@ async fn collect(chat: &Chat, store: &mut Store, room: &str, peer: &str) -> Resu
     {
         return Err("joined_encrypted_room_required".into());
     }
-    if peer == chat.user_id()
-        || !chat
-            .room_members(room)
-            .await?
-            .iter()
-            .any(|m| m.user_id == peer && m.membership == RoomMembership::Joined)
-    {
-        return Err("peer_not_joined".into());
-    }
+    did_chat_core::validate_direct_members(chat.user_id(), peer, &chat.room_members(room).await?)?;
     store.watch(room, peer)?;
-    // Always inspect newest page, then resume a durable backwards scan. This does
-    // not depend on broadcast delivery or a sync-token/inbox atomicity guarantee.
+    // Finish durable forward catch-up independently of old backfill. A bounded
+    // run may resume on the next invocation; never jump past the missing middle.
+    for _ in 0..10 {
+        let cursor = store.catchup_cursor(room)?;
+        let page = chat.room_history(room, cursor.clone(), 50).await?;
+        if cursor.is_some() && page.next == cursor {
+            return Err("history_cursor_did_not_advance".into());
+        }
+        if store.catchup_page(room, &page, chat.user_id(), peer)? {
+            break;
+        }
+    }
     let head = chat.room_history(room, None, 50).await?;
     let cursor = store.cursor(room)?;
     store.ingest(room, &head, chat.user_id(), peer, false)?;
@@ -249,6 +251,7 @@ async fn run(args: Args) -> Result<Value> {
         }
         Command::Invite { peer, operation_id } => {
             let room = chat.create_dm_once(&peer, &operation_id).await?;
+            store.watch(&room, &peer)?;
             Ok(json!({"did":did,"user_id":chat.user_id(),"room_id":room,"invited":peer}))
         }
         Command::Join { room } => {
@@ -262,6 +265,7 @@ async fn run(args: Args) -> Result<Value> {
         Command::Poll { room, peer, limit } => {
             collect(&chat, &mut store, &room, &peer).await?;
             let mut v = store.lease(&room, now(), limit)?;
+            v["catchup_pending"] = json!(store.catchup_cursor(&room)?.is_some());
             v["backfill_pending"] = json!(store.cursor(&room)?.is_some());
             Ok(v)
         }
@@ -269,7 +273,7 @@ async fn run(args: Args) -> Result<Value> {
             collect(&chat, &mut store, &room, &peer).await?;
             let count = store.wake(&room, now())?;
             Ok(
-                json!({"wake":count>0,"count":count,"backfill_pending":store.cursor(&room)?.is_some()}),
+                json!({"wake":count>0,"count":count,"catchup_pending":store.catchup_cursor(&room)?.is_some(),"backfill_pending":store.cursor(&room)?.is_some()}),
             )
         }
         Command::Send {
@@ -285,10 +289,17 @@ async fn run(args: Args) -> Result<Value> {
             {
                 return Err("invalid_send_input".into());
             }
+            let peer = store.peer(&room)?;
+            chat.sync_once(1000).await?;
+            did_chat_core::validate_direct_members(
+                chat.user_id(),
+                &peer,
+                &chat.room_members(&room).await?,
+            )?;
             if let Some(previous) = store.prepare_send(&idempotency_key, &room, &text)? {
                 return Ok(previous);
             }
-            match chat.send_text(&room, &text).await {
+            match chat.send_text_to_peer(&room, &text, &peer).await {
                 Ok(event) => {
                     store.sent(&idempotency_key, &event)?;
                     Ok(json!({"status":"sent","event_id":event,"duplicate":false}))
