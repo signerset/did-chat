@@ -243,7 +243,10 @@ differs from its pin, checking source cleanliness again after building.
 
 On Linux x86_64 run `python3 scripts/package-cli`. It builds with Cargo.lock, verifies the
 ELF and SHA-256, and produces a direct binary plus npm tarball under
-`.local/cli-release`. It never publishes. The npm package bundles the binary; its
+`.local/cli-release`. Each packaging run clears that generated release directory
+before building; do not keep hand-managed files there. `npm-tarball.txt` records
+the exact tarball emitted by npm. Install that filename, never a `*.tgz` glob.
+It never publishes. The npm package bundles the binary; its
 launcher verifies the bundled checksum on every execution. No postinstall download
 or compilation is required. A prefix install exposes the executable at
 `PREFIX/node_modules/.bin/key-chat` (not automatically on the shell PATH).
