@@ -39,3 +39,5 @@ Agent operating instructions: [Key Chat skill](SKILL.md). Use the skill from the
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE). Third-party dependencies retain their own licenses.
+
+For Muse and other consumers, [install the exact published npm version](cli/README.md#user-and-agent-quickstart); no Rust compilation or CI tarball transfer is required. Candidate publication is still pending.
