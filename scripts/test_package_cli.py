@@ -59,6 +59,8 @@ class RepackagingTests(unittest.TestCase):
             root = Path(temporary) / 'chat'
             (root / 'scripts').mkdir(parents=True)
             (root / 'SKILL.md').write_text('fixture skill')
+            license_text = Path(__file__).resolve().parents[1].joinpath('LICENSE').read_text()
+            (root / 'LICENSE').write_text(license_text)
             (root / 'deploy').mkdir()
             (root / 'deploy/did-root-auth.rev').write_text('fixture-revision')
             (root / 'npm/cli').mkdir(parents=True)
@@ -85,7 +87,7 @@ class RepackagingTests(unittest.TestCase):
                     script.write_text(source.replace('key-chat', command))
                     (root / 'target/release' / command).write_bytes(b'fixture-only')
                     package.write_text(json.dumps({'name': name, 'version': '0.1.0-alpha.1',
-                        'bin': {command: 'bin/' + command}, 'files': ['bin', 'SHA256SUMS', 'SKILL.md']}))
+                        'bin': {command: 'bin/' + command}, 'license': 'Apache-2.0', 'files': ['bin', 'SHA256SUMS', 'SKILL.md', 'LICENSE']}))
                     runpy.run_path(str(script), run_name='__main__')
                     filename = (release / 'npm-tarball.txt').read_text().strip()
                     self.assertEqual([p.name for p in release.glob('*.tgz')], [filename])
@@ -102,6 +104,9 @@ class RepackagingTests(unittest.TestCase):
                 self.assertTrue((prefix / 'node_modules/.bin/key-chat').exists())
                 self.assertFalse((prefix / 'node_modules/.bin/did-chat').exists())
                 self.assertEqual((prefix / 'node_modules/@oma3/key-chat/SKILL.md').read_text(), 'fixture skill')
+                self.assertEqual((prefix / 'node_modules/@oma3/key-chat/LICENSE').read_text(), license_text)
+                self.assertEqual((release / 'LICENSE').read_text(), license_text)
+                self.assertEqual(json.loads((prefix / 'node_modules/@oma3/key-chat/package.json').read_text())['license'], 'Apache-2.0')
 
 if __name__ == '__main__':
     unittest.main()

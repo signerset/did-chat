@@ -1,4 +1,5 @@
 [package]
+license.workspace = true
 name = "did-chat-ffi"
 version.workspace = true
 edition.workspace = true

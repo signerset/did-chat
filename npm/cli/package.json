@@ -2,7 +2,7 @@
   "name": "@oma3/key-chat",
   "version": "0.1.0-alpha.1",
   "description": "Generic Matrix messaging CLI with SIWK sign-in",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "bin": {
     "key-chat": "run.cjs"
   },
@@ -11,7 +11,8 @@
     "bin/key-chat",
     "SHA256SUMS",
     "README.md",
-    "SKILL.md"
+    "SKILL.md",
+    "LICENSE"
   ],
   "os": [
     "linux"

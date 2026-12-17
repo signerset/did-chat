@@ -26,6 +26,8 @@ binary=target/'release/key-chat'
 subprocess.run([str(binary),'--help'],check=True)
 package=out/'package';shutil.copytree(ROOT/'npm/cli',package)
 shutil.copy2(ROOT/'SKILL.md',package/'SKILL.md')
+shutil.copy2(ROOT/'LICENSE',package/'LICENSE')
+shutil.copy2(ROOT/'LICENSE',out/'LICENSE')
 (package/'bin').mkdir(exist_ok=True)
 shutil.copy2(binary,package/'bin/key-chat')
 digest=hashlib.sha256(binary.read_bytes()).hexdigest()

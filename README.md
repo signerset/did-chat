@@ -35,3 +35,7 @@ The Key Chat CLI (`key-chat`, npm `@oma3/key-chat`) is part of this repository; 
 not part of the generic client. No npm release is published by the build scripts.
 
 Agent operating instructions: [Key Chat skill](SKILL.md). Use the skill from the same source/package version; packaging includes it as `SKILL.md`.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE). Third-party dependencies retain their own licenses.
