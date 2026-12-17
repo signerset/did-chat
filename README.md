@@ -26,3 +26,10 @@ Stock upstream OIDC is the sole development profile. Production is blocked by I1
 Use sibling checkouts named `did-chat` and `did-root-auth`. Both local crates use exact versions. CI exports the release pin with `echo "revision=$(cat deploy/did-root-auth.rev)" >> "$GITHUB_OUTPUT"`. Hosted CI needs read access to the provider repository at the revision in `deploy/did-root-auth.rev`. The optional `DID_ROOT_AUTH_READ_TOKEN` is the name of the private CI credential.
 
 `scripts/check ci --phase P1` starts a fresh stock MAS stack and exercises the SDK with real processes. `scripts/check ci --phase P2` builds the native packages and their consumers on the available platform. `scripts/check stack --phase P3` validates the production definition on loopback. `scripts/check mirror --phase P3` separately pulls the configured project mirror and returns 77 if its coordinates are absent. Native and deployment inputs are documented in [packages/native.md](packages/native.md) and [deploy/README.md](deploy/README.md).
+
+## Agent command-line client
+
+See [cli/README.md](cli/README.md) for the initial generic SIWK/Matrix CLI, durable
+inbox/acknowledgement behavior, Linux npm packaging, and explicit rollout limits.
+The CLI is part of did-chat; product registration and host-specific wake hooks are
+not part of the generic client. No npm release is published by the build scripts.

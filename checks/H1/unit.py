@@ -15,3 +15,5 @@ with tempfile.TemporaryDirectory() as empty_path:
     result = subprocess.run([sys.executable, "checks/P2/acceptance.py"], env=env,
                             capture_output=True, text=True)
     assert result.returncode != 0 and "H1-06 incomplete" in result.stderr, result
+
+subprocess.run(["cargo", "test", "--locked", "-p", "did-chat-cli"], check=True)

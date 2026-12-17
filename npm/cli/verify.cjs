@@ -1,0 +1,10 @@
+'use strict';
+const {readFileSync, statSync} = require('node:fs');
+const {createHash} = require('node:crypto');
+const {join} = require('node:path');
+const binary = join(__dirname, 'bin/did-chat');
+const bytes = readFileSync(binary);
+if (bytes.subarray(0,4).toString('hex') !== '7f454c46' || bytes[4] !== 2 || bytes[5] !== 1 || bytes.readUInt16LE(18) !== 62) throw new Error('Expected Linux x86_64 ELF');
+if (!(statSync(binary).mode & 0o111)) throw new Error('Binary must be executable');
+const expected = readFileSync(join(__dirname, 'SHA256SUMS'), 'utf8').trim().split(/\s+/)[0];
+if (createHash('sha256').update(bytes).digest('hex') !== expected) throw new Error('Checksum mismatch');

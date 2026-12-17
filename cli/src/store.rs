@@ -1,0 +1,353 @@
+use crate::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, path::Path};
+pub struct Store(pub Connection);
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self> {
+        let p = dir.join("client.sqlite");
+        if !p.exists() {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&p)?;
+        }
+        crate::identity::private_file(&p)?;
+        let db = Connection::open(p)?;
+        db.execute_batch("PRAGMA synchronous=FULL;
+          CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1), home TEXT NOT NULL, namespace TEXT NOT NULL, did TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS inbox(room TEXT NOT NULL,event TEXT NOT NULL,sender TEXT NOT NULL,body TEXT,ts INTEGER NOT NULL,issue TEXT,ack INTEGER NOT NULL DEFAULT 0,lease INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(room,event));
+          CREATE TABLE IF NOT EXISTS watches(room TEXT PRIMARY KEY,peer TEXT NOT NULL,wake INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS scans(room TEXT PRIMARY KEY,cursor TEXT);
+          CREATE TABLE IF NOT EXISTS outbox(key TEXT PRIMARY KEY,hash TEXT NOT NULL,event TEXT);")?;
+        Ok(Self(db))
+    }
+    pub fn bind(&self, home: &str, namespace: &str, did: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO binding VALUES(1,?1,?2,?3)",
+            params![home, namespace, did],
+        )?;
+        let found = self.binding()?.ok_or("missing_binding")?;
+        if found != (home.into(), namespace.into(), did.into()) {
+            return Err("state_bound_to_other_identity_or_server".into());
+        }
+        Ok(())
+    }
+    pub fn binding(&self) -> Result<Option<(String, String, String)>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT home,namespace,did FROM binding WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+    pub fn ingest(
+        &mut self,
+        room: &str,
+        page: &did_chat_core::HistoryPage,
+        owner: &str,
+        peer: &str,
+        save_cursor: bool,
+    ) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for e in &page.entries {
+            if e.sender == owner || e.sender != peer {
+                continue;
+            }
+            tx.execute("INSERT INTO inbox(room,event,sender,body,ts,issue) VALUES(?1,?2,?3,?4,?5,?6)
+              ON CONFLICT(room,event) DO UPDATE SET body=excluded.body,issue=excluded.issue WHERE excluded.body IS NOT NULL AND inbox.body IS NULL",params![room,e.event_id,e.sender,e.body,e.timestamp_ms,e.decryption_issue])?;
+        }
+        if save_cursor {
+            tx.execute("INSERT INTO scans VALUES(?1,?2) ON CONFLICT(room) DO UPDATE SET cursor=excluded.cursor",params![room,page.next])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn cursor(&self, room: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row("SELECT cursor FROM scans WHERE room=?1", [room], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+    pub fn pending(&self, room: &str, now: i64) -> Result<i64> {
+        Ok(self.0.query_row("SELECT count(*) FROM inbox WHERE room=?1 AND ack=0 AND body IS NOT NULL AND lease<=?2 AND attempts<5",params![room,now],|r|r.get(0))?)
+    }
+    pub fn lease(&mut self, room: &str, now: i64, limit: u32) -> Result<Value> {
+        let tx = self.0.transaction()?;
+        let rows = {
+            let mut q=tx.prepare("SELECT event,sender,body,ts,attempts FROM inbox WHERE room=?1 AND ack=0 AND body IS NOT NULL AND lease<=?2 AND attempts<5 ORDER BY ts,event LIMIT ?3")?;
+            q.query_map(params![room, now, limit], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut out = vec![];
+        for (event, sender, body, ts, attempts) in rows {
+            tx.execute(
+                "UPDATE inbox SET lease=?3,attempts=attempts+1 WHERE room=?1 AND event=?2",
+                params![room, event, now + 600],
+            )?;
+            out.push(json!({"message_id":event,"room_id":room,"sender":sender,"text":body,"sent_at_ms":ts,"delivery_count":attempts+1,"untrusted":true}));
+        }
+        tx.commit()?;
+        Ok(json!({"messages":out,"lease_expires_at":now+600}))
+    }
+    pub fn finish(&self, room: &str, event: &str, ack: bool) -> Result<Value> {
+        let status: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT ack FROM inbox WHERE room=?1 AND event=?2",
+                params![room, event],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let state = match status {
+            None => "unknown",
+            Some(1) => "already_acked",
+            _ => {
+                self.0.execute(
+                    "UPDATE inbox SET ack=?3,lease=0 WHERE room=?1 AND event=?2",
+                    params![room, event, ack],
+                )?;
+                if ack { "acked" } else { "released" }
+            }
+        };
+        Ok(json!({"message_id":event,"status":state}))
+    }
+    pub fn prepare_send(&self, key: &str, room: &str, text: &str) -> Result<Option<Value>> {
+        let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&(room, text))?));
+        let existing: Option<(String, Option<String>)> = self
+            .0
+            .query_row("SELECT hash,event FROM outbox WHERE key=?1", [key], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        if let Some((old, event)) = existing {
+            if old != hash {
+                return Err("idempotency_key_content_mismatch".into());
+            }
+            return Ok(Some(match event {
+                Some(event) => json!({"status":"sent","event_id":event,"duplicate":true}),
+                None => json!({"status":"uncertain","retry_suppressed":true}),
+            }));
+        }
+        self.0.execute(
+            "INSERT INTO outbox(key,hash) VALUES(?1,?2)",
+            params![key, hash],
+        )?;
+        Ok(None)
+    }
+    pub fn sent(&self, key: &str, event: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE outbox SET event=?2 WHERE key=?1",
+            params![key, event],
+        )?;
+        Ok(())
+    }
+    pub fn watch(&self, room: &str, peer: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO watches(room,peer) VALUES(?1,?2)",
+            params![room, peer],
+        )?;
+        let previous: String =
+            self.0
+                .query_row("SELECT peer FROM watches WHERE room=?1", [room], |r| {
+                    r.get(0)
+                })?;
+        if previous != peer {
+            return Err("room_bound_to_other_peer".into());
+        }
+        Ok(())
+    }
+    pub fn set_cursor(&self, room: &str, cursor: Option<String>) -> Result<()> {
+        self.0.execute("INSERT INTO scans VALUES(?1,?2) ON CONFLICT(room) DO UPDATE SET cursor=excluded.cursor",params![room,cursor])?;
+        Ok(())
+    }
+    pub fn wake(&self, room: &str, now: i64) -> Result<i64> {
+        let count = self.pending(room, now)?;
+        let last: i64 =
+            self.0
+                .query_row("SELECT wake FROM watches WHERE room=?1", [room], |r| {
+                    r.get(0)
+                })?;
+        if count > 0 && now - last >= 60 {
+            self.0.execute(
+                "UPDATE watches SET wake=?2 WHERE room=?1",
+                params![room, now],
+            )?;
+            Ok(count)
+        } else {
+            Ok(0)
+        }
+    }
+    pub fn counts(&self) -> Result<Value> {
+        let (pending,failed,undecryptable):(i64,i64,i64)=self.0.query_row("SELECT coalesce(sum(ack=0 AND attempts<5 AND body IS NOT NULL),0),coalesce(sum(ack=0 AND attempts>=5),0),coalesce(sum(body IS NULL),0) FROM inbox",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        Ok(json!({"pending":pending,"failed":failed,"undecryptable":undecryptable}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use did_chat_core::{HistoryEntry, HistoryPage};
+    fn page(body: Option<&str>) -> HistoryPage {
+        HistoryPage {
+            entries: vec![HistoryEntry {
+                event_id: "$one".into(),
+                sender: "@peer:example.test".into(),
+                body: body.map(str::to_owned),
+                timestamp_ms: 1,
+                decryption_issue: if body.is_none() {
+                    Some("missing_room_key".into())
+                } else {
+                    None
+                },
+            }],
+            next: Some("older".into()),
+        }
+    }
+    #[test]
+    fn restart_leases_ack_and_late_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        s.ingest("!room", &page(None), "@owner", "@peer:example.test", true)
+            .unwrap();
+        assert_eq!(s.pending("!room", 100).unwrap(), 0);
+        s.ingest(
+            "!room",
+            &page(Some("hello")),
+            "@owner",
+            "@peer:example.test",
+            true,
+        )
+        .unwrap();
+        let batch = s.lease("!room", 100, 20).unwrap();
+        assert_eq!(batch["messages"].as_array().unwrap().len(), 1);
+        drop(s);
+        let mut s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.cursor("!room").unwrap().as_deref(), Some("older"));
+        assert_eq!(s.pending("!room", 200).unwrap(), 0);
+        assert_eq!(
+            s.lease("!room", 701, 20).unwrap()["messages"][0]["delivery_count"],
+            2
+        );
+        assert_eq!(s.finish("!room", "$one", true).unwrap()["status"], "acked");
+        assert_eq!(
+            s.finish("!room", "$one", true).unwrap()["status"],
+            "already_acked"
+        );
+        s.ingest(
+            "!room",
+            &page(Some("hello")),
+            "@owner",
+            "@peer:example.test",
+            false,
+        )
+        .unwrap();
+        assert_eq!(s.pending("!room", 2000).unwrap(), 0);
+        assert_eq!(
+            s.finish("!other", "$one", true).unwrap()["status"],
+            "unknown"
+        );
+    }
+    #[test]
+    fn uncertain_send_is_durable_and_never_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        assert!(s.prepare_send("key", "!room", "hello").unwrap().is_none());
+        drop(s);
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(
+            s.prepare_send("key", "!room", "hello").unwrap().unwrap()["status"],
+            "uncertain"
+        );
+        assert!(s.prepare_send("key", "!room", "changed").is_err());
+        s.sent("key", "$sent").unwrap();
+        assert_eq!(
+            s.prepare_send("key", "!room", "hello").unwrap().unwrap()["event_id"],
+            "$sent"
+        );
+    }
+    #[test]
+    fn binding_and_peer_cannot_change_and_wait_never_leases() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        s.bind("https://example.test", "org.oma3.chat", "did:test")
+            .unwrap();
+        assert!(
+            s.bind("https://other.test", "org.oma3.chat", "did:test")
+                .is_err()
+        );
+        s.watch("!room", "@peer:example.test").unwrap();
+        assert!(s.watch("!room", "@other").is_err());
+        s.ingest(
+            "!room",
+            &page(Some("hello")),
+            "@owner",
+            "@peer:example.test",
+            true,
+        )
+        .unwrap();
+        assert_eq!(s.wake("!room", 100).unwrap(), 1);
+        assert_eq!(s.wake("!room", 101).unwrap(), 0);
+        assert_eq!(s.pending("!room", 101).unwrap(), 1);
+        assert_eq!(
+            s.lease("!room", 101, 20).unwrap()["messages"][0]["delivery_count"],
+            1
+        );
+    }
+    #[test]
+    fn release_and_failed_delivery_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        s.ingest(
+            "!room",
+            &page(Some("hello")),
+            "@owner",
+            "@peer:example.test",
+            true,
+        )
+        .unwrap();
+        for _ in 0..5 {
+            assert_eq!(
+                s.lease("!room", 100, 1).unwrap()["messages"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            s.finish("!room", "$one", false).unwrap();
+        }
+        assert_eq!(s.pending("!room", 1000).unwrap(), 0);
+        assert_eq!(s.counts().unwrap()["failed"], 1);
+    }
+    #[test]
+    fn other_senders_and_owner_are_not_delivered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        s.ingest("!room", &page(Some("hello")), "@owner", "@different", true)
+            .unwrap();
+        s.ingest(
+            "!room",
+            &page(Some("hello")),
+            "@peer:example.test",
+            "@peer:example.test",
+            true,
+        )
+        .unwrap();
+        assert_eq!(s.pending("!room", 1000).unwrap(), 0);
+    }
+}
