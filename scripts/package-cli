@@ -17,17 +17,17 @@ if platform.system() != 'Linux' or platform.machine() != 'x86_64':
 subprocess.run(['cargo','build','--locked','--release','--no-default-features','-p','did-chat-cli'],cwd=ROOT,check=True)
 target = Path(os.environ.get('CARGO_TARGET_DIR',str(ROOT/'target')))
 if not target.is_absolute(): target=ROOT/target
-binary=target/'release/did-chat'
+binary=target/'release/key-chat'
 subprocess.run([str(binary),'--help'],check=True)
 out=ROOT/'.local/cli-release';out.mkdir(parents=True,exist_ok=True)
 package=out/'package';shutil.copytree(ROOT/'npm/cli',package,dirs_exist_ok=True)
 (package/'bin').mkdir(exist_ok=True)
-shutil.copy2(binary,package/'bin/did-chat')
+shutil.copy2(binary,package/'bin/key-chat')
 digest=hashlib.sha256(binary.read_bytes()).hexdigest()
-(package/'SHA256SUMS').write_text(digest+'  bin/did-chat\n')
+(package/'SHA256SUMS').write_text(digest+'  bin/key-chat\n')
 subprocess.run(['npm','pack','--pack-destination',str(out)],cwd=package,check=True)
-shutil.copy2(binary,out/'did-chat-linux-x86_64')
-(out/'SHA256SUMS').write_text(digest+'  did-chat-linux-x86_64\n')
+shutil.copy2(binary,out/'key-chat-linux-x86_64')
+(out/'SHA256SUMS').write_text(digest+'  key-chat-linux-x86_64\n')
 if clean_revision(ROOT) != source_revision or clean_revision(provider_path) != provider_revision:
     raise SystemExit('Source changed during release build; artifacts are not qualified')
 (out/'provenance.json').write_text(json.dumps({'source':source_revision,'provider':provider_revision,'target':'x86_64-unknown-linux-gnu','sha256':digest},indent=2)+'\n')

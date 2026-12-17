@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [[bin]]
-name = "did-chat"
+name = "key-chat"
 path = "src/main.rs"
 
 [features]

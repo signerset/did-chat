@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::{fs, process::Command};
 fn cli(dir: &std::path::Path, command: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_did-chat"))
+    Command::new(env!("CARGO_BIN_EXE_key-chat"))
         .args(["--state-dir", dir.to_str().unwrap(), command])
         .output()
         .unwrap()
@@ -32,7 +32,7 @@ fn installed_binary_reuses_identity_and_fails_closed_after_key_loss() {
 fn uninitialized_login_never_creates_identity() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state");
-    let result = Command::new(env!("CARGO_BIN_EXE_did-chat"))
+    let result = Command::new(env!("CARGO_BIN_EXE_key-chat"))
         .args([
             "--state-dir",
             path.to_str().unwrap(),
@@ -74,7 +74,7 @@ fn persisted_send_results_recover_offline_and_reject_changed_request() {
     db.execute("INSERT INTO outbox VALUES('uncertain',?1,NULL)", [&hash])
         .unwrap();
     let send = |key: &str, room: &str, text: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_did-chat"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_key-chat"))
             .args([
                 "--state-dir",
                 path.to_str().unwrap(),

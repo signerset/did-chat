@@ -1,4 +1,4 @@
-# did-chat CLI (initial implementation)
+# Key Chat CLI (initial implementation)
 
 Generic Matrix client with SIWK sign-in through did-login/MAS. Source lives beside
 the shared Rust core and is intended to move with did-chat to OMA3. No SignerSet
@@ -11,7 +11,7 @@ Check out did-root-auth beside did-chat at `deploy/did-root-auth.rev`, then:
 
 ```
 cargo build --locked -p did-chat-cli
-./target/debug/did-chat --state-dir "$HOME/workspace/did-chat-state" init
+./target/debug/key-chat --state-dir "$HOME/workspace/did-chat-state" init
 ```
 
 `init` is offline and idempotent. It creates a dedicated Ed25519 key and prints only
@@ -31,7 +31,7 @@ The examples below use shell variables, not real service addresses or credential
 Set the executable and a durable state directory once:
 
 ```
-CHAT="$PWD/target/debug/did-chat"
+CHAT="$PWD/target/debug/key-chat"
 CHAT_STATE="$HOME/workspace/did-chat-state"
 "$CHAT" --state-dir "$CHAT_STATE" init
 "$CHAT" --state-dir "$CHAT_STATE" status
@@ -246,7 +246,7 @@ ELF and SHA-256, and produces a direct binary plus npm tarball under
 `.local/cli-release`. It never publishes. The npm package bundles the binary; its
 launcher verifies the bundled checksum on every execution. No postinstall download
 or compilation is required. A prefix install exposes the executable at
-`PREFIX/node_modules/.bin/did-chat` (not automatically on the shell PATH).
+`PREFIX/node_modules/.bin/key-chat` (not automatically on the shell PATH).
 
 Both npm and Rust versions are `0.1.0-alpha.1`. This is a candidate version only.
 Confirm OMA3's npm scope and licensing, produce signed/provenance-verified release
@@ -266,3 +266,14 @@ SAS with explicit test-operator comparison. It needs Docker and the pinned provi
 The `test-stack` Cargo feature enables fixture CA/address routing only for that test;
 never distribute binaries built with it. Packaging explicitly builds without default
 features. Hosted execution, not test compilation alone, establishes acceptance.
+
+## Pre-release naming
+
+The executable is now `key-chat` and the proposed npm package is `@oma3/key-chat`.
+The internal Cargo package remains `did-chat-cli`; Rust core/FFI identifiers and
+the current GitHub repository/sibling directory names are unchanged. This source
+change does not rename or transfer the GitHub repository, or publish npm.
+Keep using the same explicit `--state-dir`, including existing `did-chat-state`
+paths. No identity, database, key or session migration is required; do not create
+a replacement identity for this command rename. The old executable name is no
+longer emitted; update scripts to invoke `key-chat`.

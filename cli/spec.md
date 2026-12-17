@@ -1,4 +1,4 @@
-# did-chat command-mode CLI specification
+# Key Chat command-mode CLI specification
 
 Status: initial implementation, candidate `0.1.0-alpha.1`; not a released npm
 package or proof of live interoperability. Updated 2026-12-16.
@@ -23,7 +23,7 @@ candidate, not claims that all release qualification has completed.
 
 ## 2. Process and output contract
 
-Invocation: `did-chat --state-dir PATH COMMAND [OPTIONS]`. The required state-dir
+Invocation: `key-chat --state-dir PATH COMMAND [OPTIONS]`. The required state-dir
 option precedes the subcommand. `--help` and `--version` are conventional CLI output.
 
 - C-04: Noninteractive successful commands emit one JSON value to stdout. Runtime failures emit
@@ -179,10 +179,10 @@ binary, checksum/provenance metadata and npm tarball. It MUST reject dirty sourc
 cleanliness/revisions after the build before writing provenance. It never publishes. npm wraps
 the native executable; the launcher validates the bundled SHA-256 and runs it
 without a postinstall download or runtime compilation. Prefix installation exposes
-`PREFIX/node_modules/.bin/did-chat`, not an automatically global command.
+`PREFIX/node_modules/.bin/key-chat`, not an automatically global command.
 
 C-25: Hosted setup instructions MUST reference a qualified exact release, never
-`latest` or an invented package/version. `@oma3/did-chat-cli` is a proposed scope;
+`latest` or an invented package/version. `@oma3/key-chat` is a proposed scope;
 licensing/publisher ownership must be confirmed. SHA-256 integrity alone MUST NOT
 be described as an authenticated publisher signature.
 

@@ -48,7 +48,7 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
     let mut chats = Vec::new();
     for name in ["cli", "peer"] {
         let dir = tmp.path().join(name);
-        let init = Command::new(env!("CARGO_BIN_EXE_did-chat"))
+        let init = Command::new(env!("CARGO_BIN_EXE_key-chat"))
             .args(["--state-dir", dir.to_str().unwrap(), "init"])
             .output()?;
         assert!(init.status.success());
@@ -69,7 +69,7 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
         chat.bootstrap_cross_signing().await?;
         // Initialize local CLI schema without doing a second network login.
         assert!(
-            Command::new(env!("CARGO_BIN_EXE_did-chat"))
+            Command::new(env!("CARGO_BIN_EXE_key-chat"))
                 .args(["--state-dir", dir.to_str().unwrap(), "status"])
                 .status()?
                 .success()
@@ -94,7 +94,7 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
     drop(origin); // Only CLI owns the origin SDK state.
     let dir = tmp.path().join("cli");
     let mut child = Child(
-        Command::new(env!("CARGO_BIN_EXE_did-chat"))
+        Command::new(env!("CARGO_BIN_EXE_key-chat"))
             .args([
                 "--state-dir",
                 dir.to_str().unwrap(),
