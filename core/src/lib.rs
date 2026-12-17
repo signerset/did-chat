@@ -32,8 +32,8 @@ use tokio::sync::{Mutex, broadcast};
 use url::Url;
 
 mod consent;
-mod oauth;
 mod history;
+mod oauth;
 pub use history::{HistoryEntry, HistoryPage};
 mod rooms;
 pub use rooms::{RoomEncryption, RoomMember, RoomMembership, RoomSummary};

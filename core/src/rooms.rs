@@ -4,7 +4,7 @@ use matrix_sdk::{
     EncryptionState, Room, RoomMemberships, RoomState,
     ruma::{
         RoomId, UserId,
-        api::client::{room::create_room, membership::leave_room},
+        api::client::{membership::leave_room, room::create_room},
         events::{
             InitialStateEvent,
             room::{encryption::RoomEncryptionEventContent, member::MembershipState},
@@ -103,7 +103,8 @@ impl Chat {
         let id = RoomId::parse(room_id).map_err(|_| Error::Invalid)?;
         self.with_client(async |client| {
             Ok(membership(client.get_room(&id).map(|room| room.state())))
-        }).await
+        })
+        .await
     }
 
     /// Leave exactly this room without forgetting history or leaving predecessors.
@@ -114,19 +115,24 @@ impl Chat {
         self.with_client(async |client| {
             match membership(client.get_room(&id).map(|room| room.state())) {
                 RoomMembership::Left => return Ok(()),
-                RoomMembership::Joined | RoomMembership::Invited => {},
+                RoomMembership::Joined | RoomMembership::Invited => {}
                 _ => return Err(Error::Room),
             }
-            client.send(leave_room::v3::Request::new(id))
+            client
+                .send(leave_room::v3::Request::new(id))
                 .with_request_config(client.request_config().disable_retry())
-                .await.map_err(|error| Error::RoomLeaveUncertain {
+                .await
+                .map_err(|error| Error::RoomLeaveUncertain {
                     http_status: error.as_client_api_error().map(|e| e.status_code.as_u16()),
-                    matrix_code: error.client_api_error_kind().map(|kind| kind.errcode().to_string()),
+                    matrix_code: error
+                        .client_api_error_kind()
+                        .map(|kind| kind.errcode().to_string()),
                 })?;
             // The request's acknowledgement is not a synthetic sync event. Consumers must
             // sync and read room_membership before treating local presentation as left.
             Ok(())
-        }).await
+        })
+        .await
     }
 
     /// Resolve unknown encryption for a joined room using the SDK's state request.
@@ -263,10 +269,16 @@ mod leave_tests {
     #[test]
     fn membership_never_conflates_missing_banned_or_knocked_with_left() {
         assert_eq!(membership(None), RoomMembership::Unknown);
-        assert_eq!(membership(Some(RoomState::Knocked)), RoomMembership::Unknown);
+        assert_eq!(
+            membership(Some(RoomState::Knocked)),
+            RoomMembership::Unknown
+        );
         assert_eq!(membership(Some(RoomState::Banned)), RoomMembership::Banned);
         assert_eq!(membership(Some(RoomState::Left)), RoomMembership::Left);
         assert_eq!(membership(Some(RoomState::Joined)), RoomMembership::Joined);
-        assert_eq!(membership(Some(RoomState::Invited)), RoomMembership::Invited);
+        assert_eq!(
+            membership(Some(RoomState::Invited)),
+            RoomMembership::Invited
+        );
     }
 }

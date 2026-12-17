@@ -110,8 +110,13 @@ impl From<did_chat_core::Error> for ChatError {
                 http_status,
                 matrix_code,
             },
-            Error::RoomLeaveUncertain { http_status, matrix_code } =>
-                Self::RoomLeaveUncertain { http_status, matrix_code },
+            Error::RoomLeaveUncertain {
+                http_status,
+                matrix_code,
+            } => Self::RoomLeaveUncertain {
+                http_status,
+                matrix_code,
+            },
             Error::RoomEncryptionRequired => Self::RoomEncryptionRequired,
             Error::ResetUnavailable => Self::ResetUnavailable,
             Error::UnexpectedPage => Self::UnexpectedPage,
@@ -413,12 +418,27 @@ impl Messenger {
     pub async fn sync_once(&self, timeout_ms: u32) -> Result<String, ChatError> {
         Ok(self.chat.sync_once(timeout_ms).await?)
     }
-    pub async fn room_history(&self, room_id: String, from: Option<String>, limit: u32) -> Result<HistoryPage, ChatError> {
+    pub async fn room_history(
+        &self,
+        room_id: String,
+        from: Option<String>,
+        limit: u32,
+    ) -> Result<HistoryPage, ChatError> {
         let page = self.chat.room_history(&room_id, from, limit).await?;
-        Ok(HistoryPage { next: page.next, entries: page.entries.into_iter().map(|e| HistoryEntry {
-            event_id: e.event_id, sender: e.sender, body: e.body,
-            timestamp_ms: e.timestamp_ms, decryption_issue: e.decryption_issue,
-        }).collect() })
+        Ok(HistoryPage {
+            next: page.next,
+            entries: page
+                .entries
+                .into_iter()
+                .map(|e| HistoryEntry {
+                    event_id: e.event_id,
+                    sender: e.sender,
+                    body: e.body,
+                    timestamp_ms: e.timestamp_ms,
+                    decryption_issue: e.decryption_issue,
+                })
+                .collect(),
+        })
     }
     pub async fn next_message(&self) -> Result<Message, ChatError> {
         let e = self
@@ -575,11 +595,20 @@ mod tests {
     #[test]
     fn leave_error_preserves_structured_facts() {
         let error = ChatError::from(did_chat_core::Error::RoomLeaveUncertain {
-            http_status: Some(503), matrix_code: Some("M_UNAVAILABLE".into()),
+            http_status: Some(503),
+            matrix_code: Some("M_UNAVAILABLE".into()),
         });
-        assert!(matches!(error, ChatError::RoomLeaveUncertain { http_status: Some(503), matrix_code: Some(code) } if code == "M_UNAVAILABLE"));
-        assert!(matches!(RoomMembership::from(did_chat_core::RoomMembership::Left), RoomMembership::Left));
-        assert!(matches!(RoomMembership::from(did_chat_core::RoomMembership::Unknown), RoomMembership::Unknown));
+        assert!(
+            matches!(error, ChatError::RoomLeaveUncertain { http_status: Some(503), matrix_code: Some(code) } if code == "M_UNAVAILABLE")
+        );
+        assert!(matches!(
+            RoomMembership::from(did_chat_core::RoomMembership::Left),
+            RoomMembership::Left
+        ));
+        assert!(matches!(
+            RoomMembership::from(did_chat_core::RoomMembership::Unknown),
+            RoomMembership::Unknown
+        ));
     }
     #[test]
     fn h1_06_sign_in_errors_keep_kind_and_facts() {
