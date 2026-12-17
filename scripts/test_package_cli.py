@@ -58,6 +58,7 @@ class RepackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'chat'
             (root / 'scripts').mkdir(parents=True)
+            (root / 'SKILL.md').write_text('fixture skill')
             (root / 'deploy').mkdir()
             (root / 'deploy/did-root-auth.rev').write_text('fixture-revision')
             (root / 'npm/cli').mkdir(parents=True)
@@ -84,7 +85,7 @@ class RepackagingTests(unittest.TestCase):
                     script.write_text(source.replace('key-chat', command))
                     (root / 'target/release' / command).write_bytes(b'fixture-only')
                     package.write_text(json.dumps({'name': name, 'version': '0.1.0-alpha.1',
-                        'bin': {command: 'bin/' + command}, 'files': ['bin', 'SHA256SUMS']}))
+                        'bin': {command: 'bin/' + command}, 'files': ['bin', 'SHA256SUMS', 'SKILL.md']}))
                     runpy.run_path(str(script), run_name='__main__')
                     filename = (release / 'npm-tarball.txt').read_text().strip()
                     self.assertEqual([p.name for p in release.glob('*.tgz')], [filename])
@@ -100,6 +101,7 @@ class RepackagingTests(unittest.TestCase):
                           str(release / filename)], check=True, stdout=subprocess.DEVNULL)
                 self.assertTrue((prefix / 'node_modules/.bin/key-chat').exists())
                 self.assertFalse((prefix / 'node_modules/.bin/did-chat').exists())
+                self.assertEqual((prefix / 'node_modules/@oma3/key-chat/SKILL.md').read_text(), 'fixture skill')
 
 if __name__ == '__main__':
     unittest.main()

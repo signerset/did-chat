@@ -33,3 +33,5 @@ See [cli/README.md](cli/README.md) for the initial generic SIWK/Matrix CLI, dura
 inbox/acknowledgement behavior, Linux npm packaging, and explicit rollout limits.
 The Key Chat CLI (`key-chat`, npm `@oma3/key-chat`) is part of this repository; product registration and host-specific wake hooks are
 not part of the generic client. No npm release is published by the build scripts.
+
+Agent operating instructions: [Key Chat skill](SKILL.md). Use the skill from the same source/package version; packaging includes it as `SKILL.md`.

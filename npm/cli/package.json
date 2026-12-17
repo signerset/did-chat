@@ -10,7 +10,8 @@
     "run.cjs",
     "bin/key-chat",
     "SHA256SUMS",
-    "README.md"
+    "README.md",
+    "SKILL.md"
   ],
   "os": [
     "linux"

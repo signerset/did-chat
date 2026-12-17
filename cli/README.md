@@ -280,3 +280,5 @@ Keep using the same explicit `--state-dir`, including existing `did-chat-state`
 paths. No identity, database, key or session migration is required; do not create
 a replacement identity for this command rename. The old executable name is no
 longer emitted; update scripts to invoke `key-chat`.
+
+Agent operating instructions: [Key Chat skill](../SKILL.md). Use the skill from the same source/package version; packaging includes it as `SKILL.md`.
