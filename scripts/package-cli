@@ -14,7 +14,7 @@ if provider_revision != (ROOT/'deploy/did-root-auth.rev').read_text().strip():
     raise SystemExit('Refusing release build: provider revision differs from pin')
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     raise SystemExit('Build and qualify this package on Linux x86_64, not a cross-platform placeholder.')
-subprocess.run(['cargo','build','--locked','--release','-p','did-chat-cli'],cwd=ROOT,check=True)
+subprocess.run(['cargo','build','--locked','--release','--no-default-features','-p','did-chat-cli'],cwd=ROOT,check=True)
 target = Path(os.environ.get('CARGO_TARGET_DIR',str(ROOT/'target')))
 if not target.is_absolute(): target=ROOT/target
 binary=target/'release/did-chat'

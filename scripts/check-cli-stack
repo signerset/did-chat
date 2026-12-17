@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Disposable native + actual-CLI verification acceptance; no staging mutations."""
+import os
+import secrets
+import socket
+import subprocess
+import tempfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+instance = 'cli-'+secrets.token_hex(5)
+state = root/'.local'/('oidc-'+instance)
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1',0))
+    port = str(sock.getsockname()[1])
+env = dict(os.environ,DID_CHAT_STACK_INSTANCE=instance,DID_CHAT_STACK_PORT=port,
+           CHAT_TEST_SITE=instance+'.siwk.test',CHAT_TEST_PORT=port,
+           CHAT_TEST_CA=str(state/'mas/ca.pem'),RUST_MIN_STACK='8388608')
+def run(args):
+    subprocess.run(args,cwd=root,env=env,check=True)
+try:
+    run(['deploy/local/stack','up'])
+    with tempfile.TemporaryDirectory(dir=state) as directory:
+        env['CHAT_TEST_STORE']=directory
+        for case in ['two_phone_room','inviter_first_after_acceptance']:
+            run(['cargo','test','--locked','-p','did-chat-core','--test','matrix','--','--ignored','--exact',case,'--nocapture'])
+        run(['cargo','test','--locked','-p','did-chat-cli','--features','test-stack','--test','verification_stack','--','--ignored','--nocapture'])
+finally:
+    run(['deploy/local/stack','clean'])

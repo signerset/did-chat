@@ -8,6 +8,10 @@ publish = false
 name = "did-chat"
 path = "src/main.rs"
 
+[features]
+# Disposable local-stack acceptance only; never enable for distribution.
+test-stack = []
+
 [dependencies]
 did-chat-core = { path = "../core" }
 did-login-client = { path = "../../did-root-auth/crates/did-login-client" }

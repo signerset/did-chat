@@ -26,15 +26,16 @@ candidate, not claims that all release qualification has completed.
 Invocation: `did-chat --state-dir PATH COMMAND [OPTIONS]`. The required state-dir
 option precedes the subcommand. `--help` and `--version` are conventional CLI output.
 
-- C-04: Successful commands emit one JSON value to stdout. Runtime failures emit
-  sanitized JSON to stderr and exit 1. Clap usage errors use conventional text and
+- C-04: Noninteractive successful commands emit one JSON value to stdout. Runtime failures emit
+  sanitized JSON to stderr and exit 1. `verify` instead emits a stream of JSON state lines followed by its final result.
+  Clap usage errors use conventional text and
   nonzero exit; consumers MUST NOT assume every stderr line is JSON.
 - C-05: Success exit status describes completion of the command, not necessarily
   completion of the requested network effect. Consumers MUST inspect `status`,
   especially `uncertain` and `leave_requested`.
 - C-06: An exclusive OS process lock MUST cover state access for the invocation.
   Contention MUST fail promptly. The persistent lock filename MUST NOT be removed
-  as an automatic recovery step. Async execution has a 120-second timeout, which
+  as an automatic recovery step. Async execution has a 120-second timeout (600 seconds for interactive verification), which
   does not bound synchronous stdin/filesystem work. Callers MUST close stdin.
 - C-07: Error output MUST NOT include raw signed requests, tokens, private keys or
   plaintext messages. Generic local/input errors intentionally provide limited
@@ -73,10 +74,15 @@ existing canonical public dID. Output: `{did, network_used:false}`.
 - `join --room ID`: explicit acceptance, returns `{room_id,status:"joined"}`.
 - `leave --room ID`: returns `{room_id,status:"leave_requested"}`; subsequent
   membership synchronization is required to confirm the effect.
-- `verify-request --peer ID [--device ID]`: returns `flow_id`.
-- `verify-status --peer ID --flow ID`: returns `ready`, `done`, `cancelled`, `emojis`.
-- `verify --peer ID --flow ID --action ACTION`: accepts `accept`, `start-sas`,
-  `accept-sas`, `confirm-matching-emoji`, `cancel`; returns action-submitted status.
+- `verify --peer ID [--device ID]`: keep one SDK client and process alive for the
+  entire SAS exchange. Emit `verification_started` with `flow_id`, then changing
+  `verification_state` JSON lines (`ready`, `done`, `cancelled`, `emojis`). Stdin
+  action lines are `start-sas`, `accept-sas`, `confirm-matching-emoji`, `cancel`.
+  Confirmation before emoji are available is rejected. No automatic confirmation.
+  EOF cancels; timeout ends the invocation. Final status is `verified` or `cancelled`.
+  Interrupted exchanges require a new exchange, not a new messaging identity.
+  The earlier one-shot verify-request/status/action commands are removed because
+  SDK verification state does not survive client reconstruction.
 
 C-13: The caller MUST obtain appropriate authorization for invites/join/leave and
 MUST independently confirm the intended peer/room. Core trust defaults MUST remain
@@ -104,11 +110,15 @@ The first watched peer is persisted per room and cannot silently change.
 - C-16: Poll leases 1–100 eligible events (default 20) for 600 seconds and increments
   delivery count. Output includes `messages[]`, `lease_expires_at` (Unix seconds),
   `catchup_pending` and `backfill_pending`. Each message has `message_id`, `room_id`, `sender`, `text`,
-  `sent_at_ms` (Unix milliseconds), `delivery_count`, `untrusted:true`.
-- C-17: Fetch/sync/lease MUST NOT acknowledge processing. `ack --room --event` is
-  local and idempotent: status `acked`, `already_acked`, or `unknown`.
-  `release --room --event` clears a lease, not its attempt count; returns `released`,
-  `already_acked`, or `unknown`.
+  `sent_at_ms` (Unix milliseconds), `delivery_count`, `lease_id`, `untrusted:true`.
+- C-17: Fetch/sync/lease MUST NOT acknowledge processing. `ack` and `release`
+  require `--room`, `--event`, and `--lease-id`. A lease ID is the persisted monotonic
+  delivery-attempt number encoded as a string, scoped to that room/event. Expired
+  or superseded attempts MUST return `stale_lease` without changing the active lease
+  or acknowledgement. Matching completed ack returns `already_acked`; missing
+  event returns `unknown`. A valid current attempt returns `acked` or `released`.
+  Release does not reset attempt count. Existing callers must adopt the new required
+  argument; old unleased acknowledgements are not accepted.
 - C-18: After five deliveries without acknowledgement, the event remains stored
   and is reported as failed, but is no longer leased/wake-eligible. This candidate
   has no failed-item retry command or inbox retention policy.
@@ -127,7 +137,9 @@ exactly-once execution mechanism for external actions.
 `send --room ID --idempotency-key ID` reads nonempty UTF-8 text from stdin, at most
 65,536 bytes. Key length is 1–256 bytes as measured by Rust string length.
 
-- C-20: Sending MUST require a persisted exact peer binding and reject changed or
+- C-20: Existing outbound records MUST be consulted before discovery/session/network
+  access, after matching the persisted dID and validating the room/content/key.
+  Return the stored result offline or reject a changed request. A new send MUST require a persisted exact peer binding and reject changed or
   group membership. Check after synchronization and again inside the serialized
   core send operation after its final sync, before selecting encryption recipients.
   This cannot guarantee future server membership state. Commit an intent keyed by idempotency key and a hash of room/content before
@@ -212,3 +224,17 @@ for all of the following:
 Live acceptance, release publication and host-specific hook setup are not completed
 by local unit tests. MCP, daemon mode, attachments, retention and automatic uncertain
 send recovery remain out of scope for this candidate.
+
+### Candidate lifecycle regressions
+
+Offline executable coverage seeds sent/uncertain records against an unreachable
+origin, recovers original results and rejects changed room/content/dID. Store tests
+cover lease expiry, redelivery, stale ack/release, and restart. The real-stack
+`verification_stack` test launches the actual interactive CLI, drives the peer SDK,
+compares SAS, verifies it remains unconfirmed before explicit input, and requires
+successful completion without reconstructing the CLI client. Run it via
+`python3 scripts/check-cli-stack`; compilation alone is not a live pass.
+
+The earlier candidate was unreleased. These command changes must be reflected in
+any future pinned setup prompts. MAS I1-19/I1-23 remain independent production gates;
+this work neither changes those criteria nor disables their tests.

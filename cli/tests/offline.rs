@@ -45,3 +45,74 @@ fn uninitialized_login_never_creates_identity() {
     assert!(!result.status.success());
     assert!(!path.join("identity.seed").exists());
 }
+
+#[test]
+fn persisted_send_results_recover_offline_and_reject_changed_request() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state");
+    let init: Value = serde_json::from_slice(&cli(&path, "init").stdout).unwrap();
+    assert!(cli(&path, "status").status.success());
+    let db = rusqlite::Connection::open(path.join("client.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO binding VALUES(1,?1,?2,?3)",
+        rusqlite::params![
+            "https://unreachable.invalid",
+            "org.oma3.chat",
+            init["did"].as_str().unwrap()
+        ],
+    )
+    .unwrap();
+    let hash = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&("!room", "hello")).unwrap())
+    );
+    db.execute("INSERT INTO outbox VALUES('sent',?1,'$original')", [&hash])
+        .unwrap();
+    db.execute("INSERT INTO outbox VALUES('uncertain',?1,NULL)", [&hash])
+        .unwrap();
+    let send = |key: &str, room: &str, text: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_did-chat"))
+            .args([
+                "--state-dir",
+                path.to_str().unwrap(),
+                "send",
+                "--room",
+                room,
+                "--idempotency-key",
+                key,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for key in ["sent", "uncertain"] {
+        let out = send(key, "!room", "hello");
+        assert!(out.status.success(), "{:?}", out);
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if key == "sent" {
+            assert_eq!(v["event_id"], "$original");
+            assert_eq!(v["duplicate"], true);
+        } else {
+            assert_eq!(v["status"], "uncertain");
+            assert_eq!(v["retry_suppressed"], true);
+        }
+        assert!(!send(key, "!other", "hello").status.success());
+        assert!(!send(key, "!room", "changed").status.success());
+    }
+    // Recovering local results still requires matching the original identity.
+    db.execute("UPDATE binding SET did='did:wrong'", [])
+        .unwrap();
+    assert!(!send("sent", "!room", "hello").status.success());
+}

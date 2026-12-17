@@ -160,24 +160,33 @@ impl Store {
                 "UPDATE inbox SET lease=?3,attempts=attempts+1 WHERE room=?1 AND event=?2",
                 params![room, event, now + 600],
             )?;
-            out.push(json!({"message_id":event,"room_id":room,"sender":sender,"text":body,"sent_at_ms":ts,"delivery_count":attempts+1,"untrusted":true}));
+            out.push(json!({"message_id":event,"room_id":room,"sender":sender,"text":body,"sent_at_ms":ts,"delivery_count":attempts+1,"lease_id":(attempts+1).to_string(),"untrusted":true}));
         }
         tx.commit()?;
         Ok(json!({"messages":out,"lease_expires_at":now+600}))
     }
-    pub fn finish(&self, room: &str, event: &str, ack: bool) -> Result<Value> {
-        let status: Option<i64> = self
+    pub fn finish(
+        &self,
+        room: &str,
+        event: &str,
+        lease_id: &str,
+        now: i64,
+        ack: bool,
+    ) -> Result<Value> {
+        let status: Option<(i64, i64, i64)> = self
             .0
             .query_row(
-                "SELECT ack FROM inbox WHERE room=?1 AND event=?2",
+                "SELECT ack,attempts,lease FROM inbox WHERE room=?1 AND event=?2",
                 params![room, event],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
         let state = match status {
             None => "unknown",
-            Some(1) => "already_acked",
-            _ => {
+            Some((_, attempts, _)) if lease_id != attempts.to_string() => "stale_lease",
+            Some((1, _, _)) => "already_acked",
+            Some((_, _, expiry)) if expiry <= now => "stale_lease",
+            Some(_) => {
                 self.0.execute(
                     "UPDATE inbox SET ack=?3,lease=0 WHERE room=?1 AND event=?2",
                     params![room, event, ack],
@@ -185,9 +194,9 @@ impl Store {
                 if ack { "acked" } else { "released" }
             }
         };
-        Ok(json!({"message_id":event,"status":state}))
+        Ok(json!({"message_id":event,"lease_id":lease_id,"status":state}))
     }
-    pub fn prepare_send(&self, key: &str, room: &str, text: &str) -> Result<Option<Value>> {
+    pub fn previous_send(&self, key: &str, room: &str, text: &str) -> Result<Option<Value>> {
         let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&(room, text))?));
         let existing: Option<(String, Option<String>)> = self
             .0
@@ -195,14 +204,19 @@ impl Store {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
-        if let Some((old, event)) = existing {
-            if old != hash {
-                return Err("idempotency_key_content_mismatch".into());
-            }
-            return Ok(Some(match event {
-                Some(event) => json!({"status":"sent","event_id":event,"duplicate":true}),
-                None => json!({"status":"uncertain","retry_suppressed":true}),
-            }));
+        match existing {
+            Some((old, _)) if old != hash => Err("idempotency_key_content_mismatch".into()),
+            Some((_, Some(event))) => Ok(Some(
+                json!({"status":"sent","event_id":event,"duplicate":true}),
+            )),
+            Some((_, None)) => Ok(Some(json!({"status":"uncertain","retry_suppressed":true}))),
+            None => Ok(None),
+        }
+    }
+    pub fn prepare_send(&self, key: &str, room: &str, text: &str) -> Result<Option<Value>> {
+        let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&(room, text))?));
+        if let Some(previous) = self.previous_send(key, room, text)? {
+            return Ok(Some(previous));
         }
         self.0.execute(
             "INSERT INTO outbox(key,hash) VALUES(?1,?2)",
@@ -295,6 +309,65 @@ mod tests {
         }
     }
     #[test]
+    fn stale_delivery_cannot_ack_or_release_newer_lease_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        s.ingest(
+            "!room",
+            &page(Some("hello")),
+            "@owner",
+            "@peer:example.test",
+            false,
+        )
+        .unwrap();
+        let a = s.lease("!room", 100, 1).unwrap()["messages"][0]["lease_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            s.finish("!room", "$one", &a, 701, false).unwrap()["status"],
+            "stale_lease"
+        );
+        let b = s.lease("!room", 701, 1).unwrap()["messages"][0]["lease_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(a, b);
+        drop(s);
+        let mut s = Store::open(dir.path()).unwrap();
+        for ack in [false, true] {
+            assert_eq!(
+                s.finish("!room", "$one", &a, 702, ack).unwrap()["status"],
+                "stale_lease"
+            );
+            assert_eq!(s.pending("!room", 702).unwrap(), 0);
+        }
+        assert_eq!(
+            s.finish("!room", "$one", &b, 702, false).unwrap()["status"],
+            "released"
+        );
+        let c = s.lease("!room", 703, 1).unwrap()["messages"][0]["lease_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            s.finish("!room", "$one", &b, 704, true).unwrap()["status"],
+            "stale_lease"
+        );
+        assert_eq!(
+            s.finish("!room", "$one", &c, 704, true).unwrap()["status"],
+            "acked"
+        );
+        assert_eq!(
+            s.finish("!room", "$one", &c, 705, true).unwrap()["status"],
+            "already_acked"
+        );
+        assert_eq!(
+            s.finish("!room", "$one", &a, 705, true).unwrap()["status"],
+            "stale_lease"
+        );
+    }
+    #[test]
     fn burst_over_page_and_budget_survives_restart_without_skipping_middle() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Store::open(dir.path()).unwrap();
@@ -361,9 +434,12 @@ mod tests {
             s.lease("!room", 701, 20).unwrap()["messages"][0]["delivery_count"],
             2
         );
-        assert_eq!(s.finish("!room", "$one", true).unwrap()["status"], "acked");
         assert_eq!(
-            s.finish("!room", "$one", true).unwrap()["status"],
+            s.finish("!room", "$one", "2", 702, true).unwrap()["status"],
+            "acked"
+        );
+        assert_eq!(
+            s.finish("!room", "$one", "2", 702, true).unwrap()["status"],
             "already_acked"
         );
         s.ingest(
@@ -376,7 +452,7 @@ mod tests {
         .unwrap();
         assert_eq!(s.pending("!room", 2000).unwrap(), 0);
         assert_eq!(
-            s.finish("!other", "$one", true).unwrap()["status"],
+            s.finish("!other", "$one", "2", 702, true).unwrap()["status"],
             "unknown"
         );
     }
@@ -438,7 +514,7 @@ mod tests {
             true,
         )
         .unwrap();
-        for _ in 0..5 {
+        for attempt in 1..=5 {
             assert_eq!(
                 s.lease("!room", 100, 1).unwrap()["messages"]
                     .as_array()
@@ -446,7 +522,8 @@ mod tests {
                     .len(),
                 1
             );
-            s.finish("!room", "$one", false).unwrap();
+            s.finish("!room", "$one", &attempt.to_string(), 101, false)
+                .unwrap();
         }
         assert_eq!(s.pending("!room", 1000).unwrap(), 0);
         assert_eq!(s.counts().unwrap()["failed"], 1);

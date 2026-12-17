@@ -1,10 +1,9 @@
 //! Generic one-shot Matrix/SIWK client. No product registration or host-hook installation.
 mod identity;
 mod store;
+mod verification;
 use clap::{Parser, Subcommand};
-use did_chat_core::{
-    Chat, Login, RoomEncryption, RoomMembership, TrustSettings, VerificationAction,
-};
+use did_chat_core::{Chat, Login, RoomEncryption, RoomMembership, TrustSettings};
 use did_login_client::Transport;
 use identity::Identity;
 use serde_json::{Value, json};
@@ -83,12 +82,16 @@ enum Command {
         room: String,
         #[arg(long)]
         event: String,
+        #[arg(long)]
+        lease_id: String,
     },
     Release {
         #[arg(long)]
         room: String,
         #[arg(long)]
         event: String,
+        #[arg(long)]
+        lease_id: String,
     },
     /// Read message text from stdin. Same idempotency key never blindly retries an uncertain upload.
     Send {
@@ -97,26 +100,13 @@ enum Command {
         #[arg(long)]
         idempotency_key: String,
     },
-    VerifyRequest {
-        #[arg(long)]
-        peer: String,
-        #[arg(long)]
-        device: Option<String>,
-    },
-    VerifyStatus {
-        #[arg(long)]
-        peer: String,
-        #[arg(long)]
-        flow: String,
-    },
-    /// accept/start-sas/accept-sas/confirm-matching-emoji/cancel. Confirm only after human comparison.
+    /// Keep this process open throughout SAS verification. JSON-lines output;
+    /// explicit action lines on stdin, never automatic human confirmation.
     Verify {
         #[arg(long)]
         peer: String,
         #[arg(long)]
-        flow: String,
-        #[arg(long,value_parser=["accept","start-sas","accept-sas","confirm-matching-emoji","cancel"])]
-        action: String,
+        device: Option<String>,
     },
 }
 fn now() -> i64 {
@@ -131,12 +121,23 @@ async fn discover(
     home: &str,
     namespace: &str,
 ) -> Result<Login> {
+    #[allow(unused_mut)]
+    let mut transport = Transport::default();
+    #[cfg(feature = "test-stack")]
+    {
+        transport.add_ca(&std::fs::read(std::env::var("CHAT_TEST_CA")?)?)?;
+        let site = std::env::var("CHAT_TEST_SITE")?;
+        let addr = format!("127.0.0.1:{}", std::env::var("CHAT_TEST_PORT")?).parse()?;
+        for prefix in ["matrix", "op", "mas"] {
+            transport.resolve(format!("{prefix}.{site}"), addr);
+        }
+    }
     Ok(Login::discover(
         home,
         namespace,
         dir.join("session"),
         id,
-        Transport::default(),
+        transport,
         TrustSettings::default(),
     )
     .await?)
@@ -196,8 +197,16 @@ async fn run(args: Args) -> Result<Value> {
                 json!({"did":did,"configured":store.binding()?.is_some(),"inbox":store.counts()?}),
             );
         }
-        Command::Ack { room, event } => return store.finish(room, event, true),
-        Command::Release { room, event } => return store.finish(room, event, false),
+        Command::Ack {
+            room,
+            event,
+            lease_id,
+        } => return store.finish(room, event, lease_id, now(), true),
+        Command::Release {
+            room,
+            event,
+            lease_id,
+        } => return store.finish(room, event, lease_id, now(), false),
         Command::Login {
             homeserver,
             namespace,
@@ -234,6 +243,29 @@ async fn run(args: Args) -> Result<Value> {
     if bound != did {
         return Err("identity_changed".into());
     }
+    // Validate identity/binding and request content before reading the durable
+    // outbox, but do not require a working network to recover an existing result.
+    let send_text = if let Command::Send {
+        room,
+        idempotency_key,
+    } = &args.command
+    {
+        let mut text = String::new();
+        io::stdin().take(65537).read_to_string(&mut text)?;
+        if text.is_empty()
+            || text.len() > 65536
+            || idempotency_key.is_empty()
+            || idempotency_key.len() > 256
+        {
+            return Err("invalid_send_input".into());
+        }
+        if let Some(previous) = store.previous_send(idempotency_key, room, &text)? {
+            return Ok(previous);
+        }
+        Some(text)
+    } else {
+        None
+    };
     let chat = discover(id, &args.state_dir, &home, &namespace)
         .await?
         .resume(did.clone())
@@ -280,15 +312,7 @@ async fn run(args: Args) -> Result<Value> {
             room,
             idempotency_key,
         } => {
-            let mut text = String::new();
-            io::stdin().take(65537).read_to_string(&mut text)?;
-            if text.is_empty()
-                || text.len() > 65536
-                || idempotency_key.is_empty()
-                || idempotency_key.len() > 256
-            {
-                return Err("invalid_send_input".into());
-            }
+            let text = send_text.ok_or("missing_send_text")?;
             let peer = store.peer(&room)?;
             chat.sync_once(1000).await?;
             did_chat_core::validate_direct_members(
@@ -307,25 +331,8 @@ async fn run(args: Args) -> Result<Value> {
                 Err(_) => Ok(json!({"status":"uncertain","retry_suppressed":true})),
             }
         }
-        Command::VerifyRequest { peer, device } => {
-            Ok(json!({"flow_id":chat.request_verification(&peer,device.as_deref()).await?}))
-        }
-        Command::VerifyStatus { peer, flow } => {
-            chat.sync_once(1000).await?;
-            let s = chat.verification_status(&peer, &flow).await?;
-            Ok(json!({"ready":s.ready,"done":s.done,"cancelled":s.cancelled,"emojis":s.emojis}))
-        }
-        Command::Verify { peer, flow, action } => {
-            let a = match action.as_str() {
-                "accept" => VerificationAction::Accept,
-                "start-sas" => VerificationAction::StartSas,
-                "accept-sas" => VerificationAction::AcceptSas,
-                "confirm-matching-emoji" => VerificationAction::ConfirmMatchingEmoji,
-                _ => VerificationAction::Cancel,
-            };
-            chat.sync_once(1000).await?;
-            chat.verify(&peer, &flow, a).await?;
-            Ok(json!({"status":"verification_action_submitted"}))
+        Command::Verify { peer, device } => {
+            verification::interactive(&chat, &peer, device.as_deref()).await
         }
         _ => unreachable!(),
     }
@@ -333,8 +340,13 @@ async fn run(args: Args) -> Result<Value> {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
+    let timeout = if matches!(args.command, Command::Verify { .. }) {
+        600
+    } else {
+        120
+    };
     // No raw provider errors, tokens, signed requests or plaintext messages on stderr.
-    match tokio::time::timeout(Duration::from_secs(120), run(args)).await {
+    match tokio::time::timeout(Duration::from_secs(timeout), run(args)).await {
         Ok(Ok(value)) => println!("{}", value),
         Ok(Err(error)) => {
             let kind = if let Some(e) = error.downcast_ref::<did_chat_core::Error>() {
