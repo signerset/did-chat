@@ -84,6 +84,13 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
     let peer = chats.pop().unwrap();
     let origin = chats.pop().unwrap();
     let origin_user = origin.user_id().to_owned();
+    // A to-device request is discarded by the SDK if its sender's device
+    // keys are unknown. Unlike the native room scenarios these fresh accounts
+    // have no shared room/device-list subscription. Query keys before receipt;
+    // this discovers the device but must NOT mark the account verified.
+    let trust = peer.trust(&origin_user, origin.device_id()).await?;
+    assert!(!trust.verified_account);
+    eprintln!("SAS phase: receiver discovered initiator keys (not verified)");
     drop(origin); // Only CLI owns the origin SDK state.
     let dir = tmp.path().join("cli");
     let mut child = Child(
@@ -119,10 +126,18 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
     let mut cli_emojis: Option<Vec<String>> = None;
     let mut confirmed = false;
     let mut verified = false;
-    for _ in 0..240 {
+    for tick in 0..240 {
         peer.sync_once(100).await?;
         for line in rx.try_iter() {
             let v: Value = serde_json::from_str(&line?)?;
+            eprintln!(
+                "SAS CLI state: status={} ready={} done={} cancelled={} emoji_count={}",
+                v["status"],
+                v["ready"],
+                v["done"],
+                v["cancelled"],
+                v["emojis"].as_array().map_or(0, Vec::len)
+            );
             if v["status"] == "verification_started" {
                 flow = v["flow_id"].as_str().map(str::to_owned);
             }
@@ -146,6 +161,7 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
                 peer.verify(&origin_user, f, VerificationAction::Accept)
                     .await?;
                 accepted = true;
+                eprintln!("SAS phase: peer accepted request");
             }
             if started
                 && !sas_accepted
@@ -155,6 +171,7 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
                     .is_ok()
             {
                 sas_accepted = true;
+                eprintln!("SAS phase: peer accepted SAS");
             }
             if let Some(emojis) = &cli_emojis
                 && !state.emojis.is_empty()
@@ -176,7 +193,15 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
                 writeln!(input, "confirm-matching-emoji")?;
                 input.flush()?;
                 confirmed = true;
+                eprintln!("SAS phase: both sides explicitly confirmed matching emoji");
             }
+        }
+        if tick % 20 == 0 {
+            eprintln!(
+                "SAS progress tick={tick} flow={} accepted={accepted} started={started} sas_accepted={sas_accepted} cli_emoji={} confirmed={confirmed} verified={verified}",
+                flow.is_some(),
+                cli_emojis.is_some()
+            );
         }
         if verified {
             break;
@@ -186,7 +211,12 @@ async fn interactive_cli_keeps_sas_alive_and_requires_confirmation() -> Result {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert!(confirmed && verified, "CLI exchange did not complete");
+    assert!(
+        confirmed && verified,
+        "CLI exchange did not complete: flow={} accepted={accepted} started={started} sas_accepted={sas_accepted} cli_emoji={} confirmed={confirmed} verified={verified}",
+        flow.is_some(),
+        cli_emojis.is_some()
+    );
     assert!(child.0.wait()?.success());
     Ok(())
 }

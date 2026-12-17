@@ -229,7 +229,9 @@ not a guarantee against future server membership changes.
 - Tests cover offline identity/persistence/retry behavior. Real Linux package,
   SIWK/Matrix sign-in, cross-signing, invitation, encrypted send/receive, VM restart,
   and Muse hook acceptance must pass before publishing production prompts.
-- No real identity/account/room/hook is created by build or tests.
+- Builds and offline tests create no network accounts or rooms. Disposable-stack
+  acceptance tests create temporary local identities, accounts and rooms; they
+  never create or reset production or staging resources or install Muse hooks.
 - MCP transport, daemon mode, attachments, inbox retention, failed-item retry UI,
   and automatic uncertain-send reconciliation are not implemented in this first
   command-mode release. They must not be advertised in setup instructions.
