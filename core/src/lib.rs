@@ -32,9 +32,11 @@ use tokio::sync::{Mutex, broadcast};
 use url::Url;
 
 mod consent;
+mod history;
 mod oauth;
+pub use history::{HistoryEntry, HistoryPage};
 mod rooms;
-pub use rooms::{RoomEncryption, RoomMember, RoomMembership, RoomSummary};
+pub use rooms::{RoomEncryption, RoomMember, RoomMembership, RoomSummary, validate_direct_members};
 mod setup;
 mod verification;
 pub use tokio_util::sync::CancellationToken;
@@ -85,6 +87,11 @@ pub enum Error {
         http_status: Option<u16>,
         matrix_code: Option<String>,
     },
+    #[error("Room leave outcome unknown; sync and read exact room membership")]
+    RoomLeaveUncertain {
+        http_status: Option<u16>,
+        matrix_code: Option<String>,
+    },
     #[error("Joined room with confirmed encryption required")]
     RoomEncryptionRequired,
 }
@@ -115,6 +122,7 @@ impl Error {
             | Self::VerifiedUserChangedIdentity
             | Self::Room
             | Self::RoomCreationUncertain { .. }
+            | Self::RoomLeaveUncertain { .. }
             | Self::RoomEncryptionRequired => return None,
         };
         Some(SignInFailure::local(kind))
@@ -652,12 +660,45 @@ impl Chat {
         .await
     }
     pub async fn send_text(&self, room: &str, body: &str) -> Result<String> {
+        self.send_text_checked(room, body, None).await
+    }
+
+    /// Send only to the pinned direct peer; validate after the last sync inside
+    /// the serialized client operation, before selecting encryption recipients.
+    pub async fn send_text_to_peer(&self, room: &str, body: &str, peer: &str) -> Result<String> {
+        self.send_text_checked(room, body, Some(peer)).await
+    }
+
+    async fn send_text_checked(
+        &self,
+        room: &str,
+        body: &str,
+        peer: Option<&str>,
+    ) -> Result<String> {
         let id = RoomId::parse(room).map_err(|_| Error::Invalid)?;
         self.with_client(async |c| {
             let room = c.get_room(&id).ok_or(Error::Room)?;
             if room.state() != matrix_sdk::RoomState::Joined || !room.latest_encryption_state().await?.is_encrypted() {
                 return Err(Error::RoomEncryptionRequired);
             }
+            // A cached complete member list does not imply that the latest join has
+            // been processed. Serialize a fresh, non-long-poll sync with this send
+            // before the SDK selects encryption recipients. In particular, do not
+            // rely on a concurrently scheduled UI sync after invite acceptance.
+            c.sync_once(SyncSettings::default().timeout(Duration::ZERO)).await?;
+            if room.state() != matrix_sdk::RoomState::Joined || !room.latest_encryption_state().await?.is_encrypted() {
+                return Err(Error::RoomEncryptionRequired);
+            }
+            if let Some(peer) = peer {
+                let members = room.members(matrix_sdk::RoomMemberships::JOIN | matrix_sdk::RoomMemberships::INVITE).await?;
+                let members: Vec<RoomMember> = members.iter().map(|m| RoomMember {
+                    user_id: m.user_id().to_string(), display_name: None,
+                    membership: if m.membership() == &matrix_sdk::ruma::events::room::member::MembershipState::Join { RoomMembership::Joined } else { RoomMembership::Invited },
+                }).collect();
+                validate_direct_members(self.user_id(), peer, &members)?;
+            }
+            // SDK send awaits dirty-user device-key queries and room-key sharing
+            // before encrypting/uploading. Preserve its trust policy and errors.
             let result = room.send(RoomMessageEventContent::text_plain(body))
                 .await.map_err(|error|match &error{
                     matrix_sdk::Error::OlmError(e) if matches!(&**e,matrix_sdk_crypto::OlmError::SessionRecipientCollectionError(matrix_sdk_crypto::SessionRecipientCollectionError::VerifiedUserChangedIdentity(_)))=>Error::VerifiedUserChangedIdentity,

@@ -1,0 +1,44 @@
+name: Agent CLI and npm packaging
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux-cli:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: did-chat
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: did-chat
+      - name: Read provider pin
+        id: provider
+        run: echo "revision=$(cat deploy/did-root-auth.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: signerset/did-root-auth
+          ref: ${{ steps.provider.outputs.revision }}
+          path: did-root-auth
+          persist-credentials: false
+          token: ${{ secrets.DID_ROOT_AUTH_READ_TOKEN || github.token }}
+      - name: Test CLI persistence and binary commands
+        run: cargo test --locked -p did-chat-cli
+      - name: Test clean-source provenance guards
+        run: python3 scripts/test_package_cli.py
+      - name: Build direct binary and npm tarball
+        run: python3 scripts/package-cli
+      - name: Install tarball offline and check identity continuity
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix=$(mktemp -d)
+          state=$(mktemp -d)
+          npm install --offline --ignore-scripts --prefix "$prefix" .local/cli-release/*.tgz
+          "$prefix/node_modules/.bin/did-chat" --state-dir "$state" init > "$prefix/first.json"
+          "$prefix/node_modules/.bin/did-chat" --state-dir "$state" init > "$prefix/second.json"
+          cmp "$prefix/first.json" "$prefix/second.json"
+          "$prefix/node_modules/.bin/did-chat" --state-dir "$state" status
+      - name: Native room and actual CLI verification acceptance (disposable stack)
+        run: python3 scripts/check-cli-stack

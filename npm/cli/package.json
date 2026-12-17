@@ -1,0 +1,27 @@
+{
+  "name": "@oma3/did-chat-cli",
+  "version": "0.1.0-alpha.1",
+  "description": "Generic Matrix messaging CLI with SIWK sign-in",
+  "license": "UNLICENSED",
+  "bin": {
+    "did-chat": "run.cjs"
+  },
+  "files": [
+    "run.cjs",
+    "bin/did-chat",
+    "SHA256SUMS",
+    "README.md"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "prepack": "node verify.cjs"
+  }
+}

@@ -25,6 +25,7 @@ try:
             run(["cargo","test","--locked","-p","did-chat-core","--test","matrix","--","--ignored","--exact",name,"--nocapture"])
         test("sdk_lifecycle")
         test("two_phone_room")
+        test("inviter_first_after_acceptance")
         # Snapshot the fixture before the peer ever creates a master key. Keep the
         # observer's verified local store when the server and peer restore that snapshot.
         # This exercises an actual remote identity change without a reset-approval API.
