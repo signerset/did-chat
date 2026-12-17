@@ -35,10 +35,11 @@ jobs:
           set -euo pipefail
           prefix=$(mktemp -d)
           state=$(mktemp -d)
-          npm install --offline --ignore-scripts --prefix "$prefix" .local/cli-release/*.tgz
-          "$prefix/node_modules/.bin/did-chat" --state-dir "$state" init > "$prefix/first.json"
-          "$prefix/node_modules/.bin/did-chat" --state-dir "$state" init > "$prefix/second.json"
+          tarball=$(cat .local/cli-release/npm-tarball.txt)
+          npm install --offline --ignore-scripts --prefix "$prefix" ".local/cli-release/$tarball"
+          "$prefix/node_modules/.bin/key-chat" --state-dir "$state" init > "$prefix/first.json"
+          "$prefix/node_modules/.bin/key-chat" --state-dir "$state" init > "$prefix/second.json"
           cmp "$prefix/first.json" "$prefix/second.json"
-          "$prefix/node_modules/.bin/did-chat" --state-dir "$state" status
+          "$prefix/node_modules/.bin/key-chat" --state-dir "$state" status
       - name: Native room and actual CLI verification acceptance (disposable stack)
         run: python3 scripts/check-cli-stack

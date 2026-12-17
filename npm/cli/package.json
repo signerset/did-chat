@@ -1,16 +1,18 @@
 {
-  "name": "@oma3/did-chat-cli",
+  "name": "@oma3/key-chat",
   "version": "0.1.0-alpha.1",
   "description": "Generic Matrix messaging CLI with SIWK sign-in",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "bin": {
-    "did-chat": "run.cjs"
+    "key-chat": "run.cjs"
   },
   "files": [
     "run.cjs",
-    "bin/did-chat",
+    "bin/key-chat",
     "SHA256SUMS",
-    "README.md"
+    "README.md",
+    "SKILL.md",
+    "LICENSE"
   ],
   "os": [
     "linux"

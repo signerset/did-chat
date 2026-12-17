@@ -1,6 +1,6 @@
-# did-chat
+# Key Chat
 
-Rust client and Matrix deployment for DID-chat. The workspace pins matrix-sdk 0.19.1, including its encryption, SQLite, and QR verification features.
+Rust client and Matrix deployment for Key Chat. The workspace pins matrix-sdk 0.19.1, including its encryption, SQLite, and QR verification features.
 
 The [MVP specification](docs/features/mvp/spec.md) defines the client, homeserver and sign-in requirements. The [implementation plan](docs/features/mvp/plan.md) tracks acceptance tests and release gates. Research notes and test evidence are in [docs/research/](docs/research/).
 
@@ -31,5 +31,13 @@ Use sibling checkouts named `did-chat` and `did-root-auth`. Both local crates us
 
 See [cli/README.md](cli/README.md) for the initial generic SIWK/Matrix CLI, durable
 inbox/acknowledgement behavior, Linux npm packaging, and explicit rollout limits.
-The CLI is part of did-chat; product registration and host-specific wake hooks are
+The Key Chat CLI (`key-chat`, npm `@oma3/key-chat`) is part of this repository; product registration and host-specific wake hooks are
 not part of the generic client. No npm release is published by the build scripts.
+
+Agent operating instructions: [Key Chat skill](SKILL.md). Use the skill from the same source/package version; packaging includes it as `SKILL.md`.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE). Third-party dependencies retain their own licenses.
+
+For Muse and other consumers, [install the exact published npm version](cli/README.md#user-and-agent-quickstart); no Rust compilation or CI tarball transfer is required. Candidate publication is still pending.

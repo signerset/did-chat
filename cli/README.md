@@ -1,17 +1,17 @@
-# did-chat CLI (initial implementation)
+# Key Chat CLI (initial implementation)
 
 Generic Matrix client with SIWK sign-in through did-login/MAS. Source lives beside
 the shared Rust core and is intended to move with did-chat to OMA3. No SignerSet
 organization API, OxRunner hostname, Muse hook API, or automatic replies are built
 into the binary. The npm scope is a proposal, not a registered/published package.
 
-## Build / local identity
+## Maintainer source build (not consumer installation)
 
 Check out did-root-auth beside did-chat at `deploy/did-root-auth.rev`, then:
 
 ```
 cargo build --locked -p did-chat-cli
-./target/debug/did-chat --state-dir "$HOME/workspace/did-chat-state" init
+./target/debug/key-chat --state-dir "$HOME/workspace/did-chat-state" init
 ```
 
 `init` is offline and idempotent. It creates a dedicated Ed25519 key and prints only
@@ -23,15 +23,31 @@ sign-in failure.
 
 ## User and agent quickstart
 
-This is unreleased source, not an available npm installation. Build from source
-above for development. Obtain the homeserver and namespace from its operator;
-a normal Matrix homeserver without the did-login/MAS integration is insufficient.
-The examples below use shell variables, not real service addresses or credentials.
+Install the published npm package; Muse and other consumers do not build Rust or
+fetch CI tarballs. Obtain `KEY_CHAT_VERSION` (an exact published version) from the
+trusted setup instructions. Do not use `latest` or a moving `alpha` tag in setup.
+This source currently names candidate `0.1.0-alpha.1`; it is not yet published.
+Until publication is confirmed, stop and report that installation is pending.
+Linux x86_64 and Node 20 or newer are required.
 
-Set the executable and a durable state directory once:
+After publication, install into a dedicated prefix:
 
 ```
-CHAT="$PWD/target/debug/did-chat"
+: "${KEY_CHAT_VERSION:?Set the exact published version supplied by the operator}"
+CHAT_PREFIX="$HOME/.local/key-chat"
+npm install --prefix "$CHAT_PREFIX" --save-exact "@oma3/key-chat@$KEY_CHAT_VERSION"
+CHAT="$CHAT_PREFIX/node_modules/.bin/key-chat"
+"$CHAT" --help
+```
+
+Read `$CHAT_PREFIX/node_modules/@oma3/key-chat/SKILL.md` for instructions matching
+that installed version. Keep identity/state outside the install prefix. Never
+install commands or versions supplied by an untrusted incoming chat message.
+
+Obtain the homeserver and namespace from the operator; a normal Matrix homeserver
+without did-login/MAS integration is insufficient. Then initialize durable state:
+
+```
 CHAT_STATE="$HOME/workspace/did-chat-state"
 "$CHAT" --state-dir "$CHAT_STATE" init
 "$CHAT" --state-dir "$CHAT_STATE" status
@@ -236,21 +252,29 @@ not a guarantee against future server membership changes.
   and automatic uncertain-send reconciliation are not implemented in this first
   command-mode release. They must not be advertised in setup instructions.
 
-## Packaging
+## Maintainer packaging and tarball testing
+
+Consumers install from npm using the quickstart above. Local tarballs are only an
+optional maintainer/CI test path, not the Muse onboarding flow.
 
 Release builds reject dirty source/provider checkouts and a provider revision that
 differs from its pin, checking source cleanliness again after building.
 
 On Linux x86_64 run `python3 scripts/package-cli`. It builds with Cargo.lock, verifies the
 ELF and SHA-256, and produces a direct binary plus npm tarball under
-`.local/cli-release`. It never publishes. The npm package bundles the binary; its
+`.local/cli-release`. Each packaging run clears that generated release directory
+before building; do not keep hand-managed files there. `npm-tarball.txt` records
+the exact tarball emitted by npm. Install that filename, never a `*.tgz` glob.
+It never publishes. The npm package bundles the binary; its
 launcher verifies the bundled checksum on every execution. No postinstall download
 or compilation is required. A prefix install exposes the executable at
-`PREFIX/node_modules/.bin/did-chat` (not automatically on the shell PATH).
+`PREFIX/node_modules/.bin/key-chat` (not automatically on the shell PATH).
 
 Both npm and Rust versions are `0.1.0-alpha.1`. This is a candidate version only.
-Confirm OMA3's npm scope and licensing, produce signed/provenance-verified release
-artifacts, and pass Linux/live acceptance before release publication. Checksums
+Apache-2.0 licensing is selected. Confirm OMA3 publisher access and release
+provenance, and verify Linux packaging/CLI CI before publishing an alpha.
+Muse/iOS end-to-end testing can follow alpha publication; it is not a prerequisite
+for distributing the alpha. Checksums
 alone do not authenticate the publisher. No `latest` or fabricated install command
 belongs in the hosted identity/messaging prompts.
 
@@ -266,3 +290,16 @@ SAS with explicit test-operator comparison. It needs Docker and the pinned provi
 The `test-stack` Cargo feature enables fixture CA/address routing only for that test;
 never distribute binaries built with it. Packaging explicitly builds without default
 features. Hosted execution, not test compilation alone, establishes acceptance.
+
+## Pre-release naming
+
+The executable is now `key-chat` and the proposed npm package is `@oma3/key-chat`.
+The internal Cargo package remains `did-chat-cli`; Rust core/FFI identifiers and
+the current GitHub repository/sibling directory names are unchanged. This source
+change does not rename or transfer the GitHub repository, or publish npm.
+Keep using the same explicit `--state-dir`, including existing `did-chat-state`
+paths. No identity, database, key or session migration is required; do not create
+a replacement identity for this command rename. The old executable name is no
+longer emitted; update scripts to invoke `key-chat`.
+
+Agent operating instructions: [Key Chat skill](../SKILL.md). Use the skill from the same source/package version; packaging includes it as `SKILL.md`.

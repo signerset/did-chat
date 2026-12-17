@@ -1,11 +1,12 @@
 [package]
+license.workspace = true
 name = "did-chat-cli"
 version = "0.1.0-alpha.1"
 edition.workspace = true
 publish = false
 
 [[bin]]
-name = "did-chat"
+name = "key-chat"
 path = "src/main.rs"
 
 [features]

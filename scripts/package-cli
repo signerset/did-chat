@@ -14,21 +14,34 @@ if provider_revision != (ROOT/'deploy/did-root-auth.rev').read_text().strip():
     raise SystemExit('Refusing release build: provider revision differs from pin')
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     raise SystemExit('Build and qualify this package on Linux x86_64, not a cross-platform placeholder.')
+out=ROOT/'.local/cli-release'
+if out.is_symlink():
+    raise SystemExit('Refusing symlink release directory')
+if out.exists(): shutil.rmtree(out)
+out.mkdir(parents=True)
 subprocess.run(['cargo','build','--locked','--release','--no-default-features','-p','did-chat-cli'],cwd=ROOT,check=True)
 target = Path(os.environ.get('CARGO_TARGET_DIR',str(ROOT/'target')))
 if not target.is_absolute(): target=ROOT/target
-binary=target/'release/did-chat'
+binary=target/'release/key-chat'
 subprocess.run([str(binary),'--help'],check=True)
-out=ROOT/'.local/cli-release';out.mkdir(parents=True,exist_ok=True)
-package=out/'package';shutil.copytree(ROOT/'npm/cli',package,dirs_exist_ok=True)
+package=out/'package';shutil.copytree(ROOT/'npm/cli',package)
+shutil.copy2(ROOT/'SKILL.md',package/'SKILL.md')
+shutil.copy2(ROOT/'LICENSE',package/'LICENSE')
+shutil.copy2(ROOT/'LICENSE',out/'LICENSE')
 (package/'bin').mkdir(exist_ok=True)
-shutil.copy2(binary,package/'bin/did-chat')
+shutil.copy2(binary,package/'bin/key-chat')
 digest=hashlib.sha256(binary.read_bytes()).hexdigest()
-(package/'SHA256SUMS').write_text(digest+'  bin/did-chat\n')
-subprocess.run(['npm','pack','--pack-destination',str(out)],cwd=package,check=True)
-shutil.copy2(binary,out/'did-chat-linux-x86_64')
-(out/'SHA256SUMS').write_text(digest+'  did-chat-linux-x86_64\n')
+(package/'SHA256SUMS').write_text(digest+'  bin/key-chat\n')
+packed=json.loads(subprocess.check_output(['npm','pack','--json','--pack-destination',str(out)],cwd=package,text=True))
+if len(packed) != 1:
+    raise SystemExit('Expected exactly one npm tarball')
+tarball=packed[0]['filename']
+if Path(tarball).name != tarball or not tarball.endswith('.tgz') or not (out/tarball).is_file():
+    raise SystemExit('Invalid npm tarball result')
+shutil.copy2(binary,out/'key-chat-linux-x86_64')
+(out/'SHA256SUMS').write_text(digest+'  key-chat-linux-x86_64\n')
 if clean_revision(ROOT) != source_revision or clean_revision(provider_path) != provider_revision:
     raise SystemExit('Source changed during release build; artifacts are not qualified')
 (out/'provenance.json').write_text(json.dumps({'source':source_revision,'provider':provider_revision,'target':'x86_64-unknown-linux-gnu','sha256':digest},indent=2)+'\n')
+(out/'npm-tarball.txt').write_text(tarball+'\n')
 print('Artifacts prepared, not signed or published:',out)

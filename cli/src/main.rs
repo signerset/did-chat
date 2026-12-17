@@ -17,7 +17,7 @@ use store::Store;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[derive(Parser)]
 #[command(
-    name = "did-chat",
+    name = "key-chat",
     version,
     about = "Generic Matrix messaging with SIWK sign-in. JSON output; persistent private state required."
 )]
@@ -229,7 +229,7 @@ async fn run(args: Args) -> Result<Value> {
             store.bind(homeserver, namespace, &did)?;
             let login = discover(id, &args.state_dir, homeserver, namespace).await?;
             let chat = if *signup {
-                login.sign_up(None, Some("did-chat CLI"), None).await?
+                login.sign_up(None, Some("Key Chat CLI"), None).await?
             } else {
                 login.resume(did.clone()).await?
             };
