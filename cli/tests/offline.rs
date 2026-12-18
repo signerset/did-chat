@@ -141,3 +141,201 @@ fn persisted_send_results_recover_offline_and_reject_changed_request() {
         .unwrap();
     assert!(!send("sent", "!room", "hello").status.success());
 }
+
+#[path = "support/detector.rs"]
+mod detector;
+
+#[test]
+fn wait_limits_are_usage_errors_before_accessing_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("state");
+    for limit in ["0", "121", "-1", "1.5", "60s"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_key-chat"))
+            .arg("--state-dir")
+            .arg(&dir)
+            .args([
+                "wait",
+                "--room",
+                "!room",
+                "--peer",
+                "@peer",
+                "--max-seconds",
+                limit,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+    assert!(!dir.exists());
+    for limit in ["1", "60", "120"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_key-chat"))
+            .arg("--state-dir")
+            .arg(&dir)
+            .args([
+                "wait",
+                "--room",
+                "!room",
+                "--peer",
+                "@peer",
+                "--max-seconds",
+                limit,
+            ])
+            .output()
+            .unwrap();
+        // Valid limit, missing identity: a runtime failure, not a usage error.
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"],
+            "local_or_input_error"
+        );
+    }
+}
+
+#[test]
+fn detector_ownership_spans_handoff_and_dies_with_the_process() {
+    use std::{fs::File, process::Stdio};
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = [tmp.path().join("first"), tmp.path().join("second")];
+    let mut requests = Vec::new();
+    for dir in &dirs {
+        assert!(cli(dir, "init").status.success());
+        assert!(cli(dir, "status").status.success());
+        let request = File::open(dir.join("foreground.lock")).unwrap();
+        request.lock().unwrap();
+        requests.push(request);
+    }
+    // Real detector processes own listener.lock while the foreground holds the store.
+    for mode in ["wait", "listen"] {
+        let mut owners = Vec::new();
+        for dir in &dirs {
+            let child = detector::command(dir, mode, "!one", "@one")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            detector::await_owner(dir, child.id());
+            owners.push(detector::Child(child));
+        }
+        for dir in &dirs {
+            for competitor in ["listen", "wait"] {
+                detector::assert_busy(dir, competitor, "!two", "@two");
+            }
+            let db = rusqlite::Connection::open(dir.join("client.sqlite")).unwrap();
+            for table in ["notified", "watches"] {
+                assert_eq!(
+                    db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+            }
+        }
+        for mut owner in owners {
+            assert!(owner.0.try_wait().unwrap().is_none());
+            if mode == "wait" {
+                assert!(
+                    Command::new("kill")
+                        .arg("-TERM")
+                        .arg(owner.0.id().to_string())
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            } else {
+                owner.0.kill().unwrap();
+            }
+            let out = owner.finish(std::time::Duration::from_secs(2)).unwrap();
+            assert!(out.stdout.is_empty());
+        }
+    }
+    // Time spent yielding counts even before the first sync. No quiet result
+    // is possible if the detector never got to validate the conversation.
+    let out = Command::new(env!("CARGO_BIN_EXE_key-chat"))
+        .arg("--state-dir")
+        .arg(&dirs[0])
+        .args([
+            "wait",
+            "--room",
+            "!one",
+            "--peer",
+            "@one",
+            "--max-seconds",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stderr).unwrap(),
+        serde_json::json!({"error":"timeout","message":"Wait expired without a confirmed quiet probe. Preserve state and retry."})
+    );
+    drop(requests);
+    let file = File::open(dirs[0].join("listener.lock")).unwrap();
+    file.try_lock().unwrap();
+    let probe = Command::new(env!("CARGO_BIN_EXE_key-chat"))
+        .arg("--state-dir")
+        .arg(&dirs[0])
+        .args(["wait", "--room", "!one", "--peer", "@one"])
+        .output()
+        .unwrap();
+    assert!(!probe.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&probe.stderr).unwrap()["error"],
+        "local_or_input_error"
+    );
+}
+
+#[test]
+fn waiting_foreground_command_leaves_the_detector_slot_available() {
+    use std::{
+        fs::File,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("state");
+    assert!(cli(&dir, "init").status.success());
+    let state = File::open(dir.join("process.lock")).unwrap();
+    state.lock().unwrap();
+    let foreground = detector::Child(
+        Command::new(env!("CARGO_BIN_EXE_key-chat"))
+            .arg("--state-dir")
+            .arg(&dir)
+            .arg("status")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let request = File::open(dir.join("foreground.lock")).unwrap();
+    let start = Instant::now();
+    loop {
+        match request.try_lock() {
+            Ok(()) => request.unlock().unwrap(),
+            Err(std::fs::TryLockError::WouldBlock) => break,
+            Err(error) => panic!("{error}"),
+        }
+        assert!(start.elapsed() < Duration::from_secs(2));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let owner = detector::Child(
+        detector::command(&dir, "wait", "!room", "@peer")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    detector::await_owner(&dir, owner.0.id());
+    detector::assert_busy(&dir, "listen", "!room", "@peer");
+    drop(state);
+    assert!(
+        foreground
+            .finish(Duration::from_secs(2))
+            .unwrap()
+            .status
+            .success()
+    );
+}

@@ -71,14 +71,17 @@ enum Command {
         #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u32).range(1..=100))]
         limit: u32,
     },
-    /// Bounded hook probe. Never leases or acknowledges messages; does not install a hook.
+    /// Probe once, or wait for eligible work in an independent worker. Never leases or acknowledges.
     Wait {
         #[arg(long)]
         room: String,
         #[arg(long)]
         peer: String,
+        /// Detect for 1–120 seconds including setup, retries and handoffs. Allow up to 30s extra for an in-flight credential renewal.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=120))]
+        max_seconds: Option<u64>,
     },
-    /// Stream JSON wake signals. Repeat --room and --peer in matching order for more DMs.
+    /// Stream JSON wake signals. One listener or timed wait per store. Pair each --room with a --peer.
     Listen {
         #[arg(long, required = true)]
         room: Vec<String>,
@@ -137,7 +140,13 @@ async fn discover(
         let site = std::env::var("CHAT_TEST_SITE")?;
         let addr = format!("127.0.0.1:{}", std::env::var("CHAT_TEST_PORT")?).parse()?;
         for prefix in ["matrix", "op", "mas"] {
-            transport.resolve(format!("{prefix}.{site}"), addr);
+            let override_port =
+                std::env::var(format!("CHAT_TEST_{}_PORT", prefix.to_uppercase())).ok();
+            let target = match override_port {
+                Some(port) => format!("127.0.0.1:{port}").parse()?,
+                None => addr,
+            };
+            transport.resolve(format!("{prefix}.{site}"), target);
         }
     }
     Ok(Login::discover(
@@ -333,12 +342,13 @@ async fn run(args: Args) -> Result<Value> {
             v["backfill_pending"] = json!(store.cursor(&room)?.is_some());
             Ok(v)
         }
-        Command::Wait { room, peer } => {
+        Command::Wait {
+            room,
+            peer,
+            max_seconds: None,
+        } => {
             collect(&chat, &mut store, &room, &peer).await?;
-            let count = store.wake(&room, now())?;
-            Ok(
-                json!({"wake":count>0,"count":count,"catchup_pending":store.catchup_cursor(&room)?.is_some(),"backfill_pending":store.cursor(&room)?.is_some()}),
-            )
+            store.wait_result(&room, now())
         }
         Command::Send {
             room,
@@ -378,38 +388,67 @@ async fn main() {
         120
     };
     // No raw provider errors, tokens, signed requests or plaintext messages on stderr.
-    let result = if let Command::Listen { room, peer } = &args.command {
-        Ok(listener::run(&args.state_dir, room, peer)
+    let result = match &args.command {
+        Command::Listen { room, peer } => listener::run(&args.state_dir, room, peer, None).await,
+        Command::Wait {
+            room,
+            peer,
+            max_seconds: Some(seconds),
+        } => {
+            listener::run(
+                &args.state_dir,
+                std::slice::from_ref(room),
+                std::slice::from_ref(peer),
+                Some(Duration::from_secs(*seconds)),
+            )
             .await
-            .map(|()| None))
-    } else {
-        tokio::time::timeout(Duration::from_secs(timeout), run(args))
+        }
+        _ => tokio::time::timeout(Duration::from_secs(timeout), run(args))
             .await
-            .map(|r| r.map(Some))
+            .map_err(Into::into)
+            .and_then(|r| r.map(Some)),
     };
     match result {
-        Ok(Ok(Some(value))) => println!("{}", value),
-        Ok(Ok(None)) => (),
-        Ok(Err(error)) => {
-            let kind = if let Some(e) = error.downcast_ref::<did_chat_core::Error>() {
-                e.sign_in_failure()
-                    .map(|f| format!("{:?}", f.kind))
-                    .unwrap_or_else(|| "messaging_error".into())
-            } else {
-                "local_or_input_error".into()
-            };
-            eprintln!(
-                "{}",
-                json!({"error":kind,"message":"Operation did not complete. Preserve the state directory; do not create a replacement identity or repeat uncertain sends."})
-            );
+        Ok(Some(value)) => println!("{}", value),
+        Ok(None) => (),
+        Err(error) => {
+            eprintln!("{}", error_output(error.as_ref()));
             std::process::exit(1)
         }
-        Err(_) => {
-            eprintln!(
-                "{}",
-                json!({"error":"timeout","message":"Outcome may be uncertain. Preserve state and operation IDs."})
-            );
-            std::process::exit(1)
-        }
+    }
+}
+
+fn error_output(error: &(dyn std::error::Error + 'static)) -> Value {
+    if error.is::<tokio::time::error::Elapsed>() {
+        return json!({"error":"timeout","message":"Outcome may be uncertain. Preserve state and operation IDs."});
+    }
+    if let Some(wait) = error.downcast_ref::<listener::WaitTimeout>() {
+        return json!({"error":"timeout","message":wait.to_string()});
+    }
+    let kind = if error.is::<listener::DetectorBusy>() {
+        "detector_busy".into()
+    } else if let Some(e) = error.downcast_ref::<did_chat_core::Error>() {
+        e.sign_in_failure()
+            .map(|f| format!("{:?}", f.kind))
+            .unwrap_or_else(|| "messaging_error".into())
+    } else {
+        "local_or_input_error".into()
+    };
+    json!({"error":kind,"message":"Operation did not complete. Preserve the state directory; do not create a replacement identity or repeat uncertain sends."})
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn foreground_timeout_preserves_uncertainty() {
+        let error = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_output(&error),
+            json!({"error":"timeout","message":"Outcome may be uncertain. Preserve state and operation IDs."})
+        );
     }
 }

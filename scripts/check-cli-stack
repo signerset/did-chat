@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable native + actual-CLI verification acceptance; no staging mutations."""
+"""Run native rooms, supervised listening, timed-wait delivery and SAS on a fresh stack."""
 import os
 import secrets
 import socket

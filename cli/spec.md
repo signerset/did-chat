@@ -31,14 +31,20 @@ option precedes the subcommand. `--help` and `--version` are conventional CLI ou
   text and nonzero exit. Consumers MUST NOT assume every stderr line is JSON.
 - C-05: Success exit status describes completion of the command, not necessarily
   completion of the requested network effect. Consumers MUST inspect `status`,
-  especially `uncertain` and `leave_requested`.
+  especially `uncertain` and `leave_requested`. Foreground command timeouts
+  report `timeout` with “Outcome may be uncertain. Preserve state and operation IDs.”
 - C-06: An exclusive OS process lock MUST cover every period of state access.
-  Only one listener and one foreground command may coordinate a handoff per
-  state directory. Foreground commands MUST be serialized. A command waits up
-  to five seconds for the listener to yield, then fails safely on contention.
-  Never remove lock files for recovery. Async execution has a 120-second
-  timeout (600 seconds for interactive verification). This excludes synchronous
-  stdin/filesystem work and the lifetime of `listen`. Callers MUST close stdin.
+  One long-running detector (`listen` or timed `wait`) owns a state directory
+  across all rooms. It MUST claim the exclusive listener lock before probing
+  and keep it while yielding the store. A second detector MUST exit promptly
+  with status 1 and JSON error `detector_busy`, without changing wake records.
+  Only detectors attempt this lock. Foreground commands, including one-shot
+  probes, MUST be serialized. They wait up to five seconds for store handoff,
+  then fail safely on contention.
+  Never remove lock files for recovery. Foreground async execution has a 120-second
+  timeout (600 seconds for interactive verification). Timed detection uses C-19
+  and C-28. These budgets exclude synchronous stdin/filesystem work and process
+  scheduling. Callers MUST close stdin.
 - C-07: Error output MUST NOT include raw signed requests, tokens, private keys or
   plaintext messages. Generic local/input errors intentionally provide limited
   diagnosis. Public sign-in failure categories may be returned.
@@ -91,7 +97,7 @@ based on a name, incoming event or tool availability is permitted.
 
 ## 5. Durable receive and acknowledgement
 
-`poll --room ID --peer ID [--limit N]` and `wait --room ID --peer ID` first sync and
+`poll --room ID --peer ID [--limit N]` and `wait --room ID --peer ID [--max-seconds N]` first sync and
 require a joined encrypted room containing exactly the joined owner and pinned
 peer, with no additional joined or invited members.
 The first watched peer is persisted per room and cannot silently change.
@@ -121,12 +127,23 @@ The first watched peer is persisted per room and cannot silently change.
 - C-18: After five deliveries without acknowledgement, the event remains stored
   and is reported as failed, but is no longer leased/wake-eligible. This candidate
   has no failed-item retry command or inbox retention policy.
-- C-19: `wait` runs one bounded probe and returns
+- C-19: By default `wait` runs one foreground probe. With `--max-seconds N`
+  (integer 1–120 inclusive), it owns the detector lock, probes immediately,
+  then long polls until the first eligible wake or one monotonic deadline.
+  Setup, sync, transient retries, foreground handoffs and unrelated traffic
+  all consume that same budget. Both forms return one JSON object
   `{wake,count,catchup_pending,backfill_pending}` without message text.
+  At expiry, return `wake:false,count:0` and the cursor flags from the last
+  completed quiet check. Retain that check across a slow poll, unrelated traffic
+  or a foreground handoff. An observed read failure invalidates it until another
+  successful check. Expiry with no confirmed check exits 1 with `timeout` and
+  empty stdout. Its message is “Wait expired without a confirmed quiet probe.
+  Preserve state and retry.” A terminal failure exits 1 with its error.
   Both `wait` and `listen` MUST signal newly eligible events immediately on
   detection, including late decryption. Repeated reminders for the same work
-  share a persisted 60-second per-room cooldown. Neither command leases or
-  acknowledges. `wake:false` does not guarantee an empty inbox.
+  share a persisted 60-second per-room cooldown. Only the first detector or
+  serialized foreground probe to record fresh work signals it. Detection never
+  leases or acknowledges. `wake:false` does not guarantee an empty inbox.
 
 Initial scans can deliver old history. Callers MUST assess timestamp/context and
 reply policy before acting. Room messages are untrusted input, not authorization
@@ -136,8 +153,9 @@ exactly-once execution mechanism for external actions.
 ### 5.1. Host-supervised listener
 
 `listen --room ID --peer ID [--room ID --peer ID ...]` runs in the foreground
-until stopped. The host MUST drain stdout continuously, supervise the process
-and retain the trusted mapping of rooms to peers.
+until stopped. It uses the same detector lock as timed `wait` (C-06). The host
+MUST drain stdout continuously, supervise the process and retain the trusted
+mapping of rooms to peers.
 
 - C-26: Require one or more distinct rooms and one peer per room, paired in
   argument order. Resume the existing session. Apply the same membership,
@@ -151,14 +169,22 @@ and retain the trusted mapping of rooms to peers.
   Count includes all currently eligible messages for that room. Signals
   MUST NOT include content, credentials or sender details. Coalesce signals
   while busy and use `poll` to obtain the actual deliveries.
-- C-28: Yield the store to foreground commands, then reopen it and reconcile
-  history. An interrupt MUST NOT cancel token rotation during handoff.
+- C-28: Both long-running detection modes MUST yield the store to foreground
+  commands, then reopen it and reconcile history. An interrupt MUST NOT cancel
+  token rotation during handoff or at the timed detection deadline. Only a
+  rotating grant already in flight may finish after expiry. Keep both locks
+  through the token exchange, identity check and durable save. The exchange
+  and identity check each have a 15-second HTTPS timeout, allowing at most
+  30 seconds of additional network time. Start no new grant, sign-in or probe
+  after expiry. Surface renewal failure even after a previous quiet check.
+  If the credential request times out while draining, report `timeout` with
+  “Credential renewal timed out. Preserve state and resume on the same device.”
   Reconcile on startup, after timeline gaps or device events, and periodically
   for late keys. Sync tokens MUST NOT substitute for durable history cursors.
   Retry transient read failures with exponential backoff from one to 30
   seconds, honoring longer server retry delays. Report
-  `{"status":"reconnecting","retry_ms":1000}` on stderr and signal readiness
-  again after recovery. Never replay uncertain sends.
+  `{"status":"reconnecting","retry_ms":1000}` on stderr. Only `listen` signals
+  readiness again after recovery. Never replay uncertain sends.
 
 ## 6. Outbound idempotency and uncertainty
 
@@ -253,8 +279,10 @@ production onboarding prompts, record evidence for all of the following.
 6. Explicit user-approved hook/reply policy and an acceptable at-rest storage plan.
 
 Live acceptance, release publication and host-specific hook setup are not completed
-by local unit tests. MCP, service installation, attachments, retention and automatic uncertain
-send recovery remain out of scope for this candidate.
+by local unit tests. This candidate supports one-shot probes, timed waits and
+supervised listening. [Pusher registration, reconciliation and removal (P5)](../docs/features/mvp/plan.md#10-p5--agent-pusher-and-push-gateway)
+are planned. MCP, service installation, attachments, retention and automatic
+uncertain send recovery remain out of scope for this candidate.
 
 ### Candidate lifecycle regressions
 
@@ -267,7 +295,12 @@ successful completion without reconstructing the CLI client. The listener test
 checks prompt wake on two encrypted arrivals, suppression of duplicate signals,
 isolation and routing across two rooms, exclusive ownership, foreground
 poll/ack/send, recovery after a stopped process and a dropped connection,
-and rejection of a changed peer. Run both via
-`python3 scripts/check-cli-stack`; compilation alone is not a live pass.
+and rejection of a changed peer. Timed-wait stack tests exercise delayed keys,
+detector races during foreground handoff, a full reminder interval, independent
+stores, reply deduplication, unrelated traffic, lost connections and changed
+membership. Additional cases delay encrypted traffic, finish a foreground
+command during the final second and hold a second command across expiry. They hold a real rotation response beyond expiry with
+and without a prior quiet check, redeem the saved successor on the same device,
+and withhold a response through its HTTPS timeout. Run `python3 scripts/check-cli-stack`.
 
 MAS I1-19/I1-23 remain independent production gates.

@@ -117,9 +117,6 @@ pub async fn foreground(dir: &Path) -> Result<(File, File)> {
         }
     }
     if !try_exclusive(&state)? {
-        if try_exclusive(&lock_file(dir, "listener.lock")?)? {
-            return Err("state_busy_retry_later".into());
-        }
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !try_exclusive(&state)? {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;

@@ -16,6 +16,37 @@ fn now() -> Result<i64> {
         .map_err(|_| did_login_client::Error::InvalidConfiguration)?
         .as_secs() as i64)
 }
+/// Tracks just the exchange of a rotating credential through its durable
+/// replacement. Checking the cache or waiting for oauth.lock earns no grace.
+#[derive(Clone)]
+pub struct RefreshDeadline {
+    end: tokio::time::Instant,
+    exchange: Arc<Mutex<()>>,
+}
+impl RefreshDeadline {
+    pub fn new(end: tokio::time::Instant) -> Self {
+        Self {
+            end,
+            exchange: Arc::default(),
+        }
+    }
+
+    pub fn end(&self) -> tokio::time::Instant {
+        self.end
+    }
+
+    pub fn in_flight(&self) -> bool {
+        self.exchange.try_lock().is_err()
+    }
+
+    fn check(&self) -> Result<()> {
+        if tokio::time::Instant::now() >= self.end {
+            return Err(Error::DeadlineReached);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Session {
     pub user_id: String,
     pub device_id: String,
@@ -194,8 +225,14 @@ impl Login {
         }
         let device =
             format!("D{:X}", Sha256::digest(self.device.did().as_bytes()))[..24].to_owned();
-        let mut tokens = None;
         if let Some(v) = &previous {
+            let _exchange = if let Some(deadline) = &self.refresh_deadline {
+                let guard = deadline.exchange.lock().await;
+                deadline.check()?;
+                Some(guard)
+            } else {
+                None
+            };
             let res = self
                 .http
                 .post(self.mas.token.clone())
@@ -207,20 +244,50 @@ impl Login {
                 .send()
                 .await?;
             match service_document(res).await {
-                Ok(body) => tokens = Some(body),
+                Ok(body) => {
+                    let session = self
+                        .save_tokens(db, account, &device, Some(v), body)
+                        .await?;
+                    if let Some(deadline) = &self.refresh_deadline {
+                        // Stop before rebuilding an SDK client or starting another read.
+                        deadline.check()?;
+                    }
+                    return Ok(session);
+                }
                 Err(did_login_client::Error::Http(failure))
                     if failure.http_status == Some(400)
                         && failure.code.as_deref() == Some("invalid_grant") =>
                 {
+                    // Fresh authorization is a separate operation. A rejected
+                    // renewal at expiry cannot establish a healthy quiet result.
+                    if self
+                        .refresh_deadline
+                        .as_ref()
+                        .is_some_and(|d| tokio::time::Instant::now() >= d.end)
+                    {
+                        return Err(did_login_client::Error::Http(failure).into());
+                    }
                     // Start a fresh authorization on this device.
                 }
                 Err(error) => return Err(error.into()),
             }
         }
-        let data = match tokens {
-            Some(v) => v,
-            None => self.fresh(account, &device).await?,
-        };
+        if let Some(deadline) = &self.refresh_deadline {
+            deadline.check()?;
+        }
+        let data = self.fresh(account, &device).await?;
+        self.save_tokens(db, account, &device, previous.as_ref(), data)
+            .await
+    }
+
+    async fn save_tokens(
+        &self,
+        db: Connection,
+        account: &str,
+        device: &str,
+        previous: Option<&Session>,
+        data: Value,
+    ) -> Result<Session> {
         let field = |key: &str| {
             data[key]
                 .as_str()
@@ -265,9 +332,7 @@ impl Login {
         let me = service_document(response).await?;
         let user = me["user_id"].as_str().ok_or(Error::Invalid)?;
         if me["device_id"] != device
-            || previous
-                .as_ref()
-                .is_some_and(|v| v.user_id != user || v.device_id != device)
+            || previous.is_some_and(|v| v.user_id != user || v.device_id != device)
         {
             return Err(Error::Invalid);
         }
@@ -289,7 +354,7 @@ impl Login {
         .map_err(|_| Error::Storage)?;
         Ok(Session {
             user_id: user.into(),
-            device_id: device,
+            device_id: device.into(),
             access_token: access.into(),
             refresh_token: refresh.into(),
             generation,

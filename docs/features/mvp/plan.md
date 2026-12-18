@@ -1,18 +1,18 @@
 # did-chat — MVP implementation plan
 
-D7 selects direct MAS → did-login for people and agents. Development uses stock MAS. Production requires [I1 qualification](#i1-local-matrix-environment-and-feasibility-gates) and the [two MAS controls](spec.md#133-production-mas-fork-and-upstream-path). The [completion record](#13-completion-record) distinguishes local evidence from release gates.
+D7 selects direct MAS → did-login for people and agents. Development uses stock MAS. Production requires [I1 qualification](#i1-local-matrix-environment-and-feasibility-gates) and the [two MAS controls](spec.md#133-production-mas-fork-and-upstream-path). The [completion record](#16-completion-record) distinguishes local evidence from release gates.
 
 ## 1. Scope and stopping point
 
-Implement the shared client core, its Swift and Kotlin packages, the Matrix sign-in integration, the local Matrix environment and the deployment configuration in [spec.md](spec.md), through locally validated code ready for review and integration. Stop before committing, pushing branches, opening pull requests, publishing packages or images, provisioning cloud resources, configuring DNS, or deploying. GitHub and host operations follow did-root-auth's `docs/features/mvp/orchestration.md` until this repository has its own.
+Implement the shared client core, its Swift and Kotlin packages, agent messaging and wake-up, the Matrix sign-in integration, the local Matrix environment and the deployment configuration in [spec.md](spec.md), through locally validated code ready for review and integration. Stop before committing, pushing branches, opening pull requests, publishing packages or images, provisioning cloud resources, configuring DNS, or deploying. GitHub and host operations follow did-root-auth's `docs/features/mvp/orchestration.md` until this repository has its own.
 
-[I1–I3](#9-matrix-sign-in-integration) qualify the Matrix integration. [H1–H3](#10-signup-and-account-continuity) cover signup isolation, account continuity and production qualification. The Key Chat CLI has [separate acceptance and release gates](../../../cli/spec.md#9-verification-and-release-gates). The wake gateway, host adapters, MCP and control messages remain [research](../../research/agent-client.md). Connection screens and onboarding belong to the consuming clients. Section 7 lists their conformance checks.
+[I1–I3](#12-matrix-sign-in-integration) qualify the Matrix integration. [H1–H3](#13-signup-and-account-continuity) cover signup isolation, account continuity and production qualification. [P4–P6](#9-p4--local-agent-delivery) cover agent delivery and host qualification under D9. Keep the [CLI release gates](../../../cli/spec.md#9-verification-and-release-gates). Product onboarding, host-specific setup and connection screens belong to consuming clients. Control messages remain [research](../../research/agent-client.md).
 
 **Entry dependencies.** P1 needs did-root-auth P4, P6A and the generic P7 sign-in library, plus the stock MAS integration in I2. Local SDK tests continue while I1-19 and I1-23 block production.
 
 ## 2. Execution contract
 
-As in did-root-auth's plan §2. P identifies client, packaging and deployment tests, I the Matrix integration tests, H the signup and continuity tests, and C the client conformance checks. Section citations in test rows refer to the [MVP specification](spec.md) unless another source is named. AC-1 through AC-10 are its [Matrix acceptance criteria](spec.md#138-acceptance-criteria). `CI` means a deterministic command, written and run locally now, that the CI workflow runs once the code is pushed. `Review` means a check the reviewer performs on the pull request and records in the evidence. `Measure` means a recorded measurement, not a pass or fail. Status vocabulary: `not_started`, `in_progress`, `blocked`, `code_complete`.
+As in did-root-auth's plan §2. P identifies client, packaging, deployment and host tests, I the Matrix integration tests, H the signup and continuity tests, and C the client conformance checks. Section citations in test rows refer to the [MVP specification](spec.md) unless another source is named. AC-1 through AC-10 are its [Matrix acceptance criteria](spec.md#138-acceptance-criteria). `CI` means a deterministic command, written and run locally now, that the CI workflow runs once the code is pushed. `Review` means a check the reviewer performs on the pull request and records in the evidence. `Measure` means a recorded measurement, not a pass or fail. `Stack` uses the disposable local services. `Host` requires an authorized target runtime. Status vocabulary: `not_started`, `in_progress`, `blocked`, `code_complete`.
 
 ## 3. Phase dependencies
 
@@ -24,6 +24,9 @@ As in did-root-auth's plan §2. P identifies client, packaging and deployment te
 | P1 | Shared client core | P0, I2 with stock MAS, did-root-auth P4, P6A and applicable P7 work | Serial |
 | P2 | Swift and Kotlin bindings and packages | P1 | Serial |
 | P3 | Deployment configuration | P0, I1 (local environment and pinned images) and I2 (did-login image) | Alongside P1 and P2 |
+| P4 | Local agent delivery and timed wait | P1, existing CLI and I2 stack | Independent of the gateway |
+| P5 | Agent pusher and optional gateway | P1, I2, existing CLI, local P3 bundle and the push feasibility check P6-00 | Compare implementations in P5-00 before selecting one. Independent of timed wait. |
+| P6 | Qualify each host and wake method | CLI candidate and authorized host fixture | Run P6-00 before P5. P6-01–03 need P4 only for timed wait and P5 only for agent push. |
 | I3 | Matrix acceptance | I2; did-root-auth P8 | Serial |
 | H1 | Direct sign-in, signup isolation and retry | I2, P1 and provider-side signup decisions | Personal enrollment and second-device cases are deferred |
 | H2 | Deployment continuity and hosted admission | P3, direct sign-in and an authorized operator fixture | Hosted qualification follows local checks |
@@ -147,7 +150,73 @@ Connections are client conventions (spec §8), so the core does not implement th
 
 **Exit:** P3-01 to P3-05 and P3-07 to P3-11, P3-13 and the local part of P3-14 pass, and P3-06's measurements are recorded. P3-12 gates the addition of a second member. **Evidence:** status line and the sanitized measurement report.
 
-## 9. Matrix sign-in integration
+## 9. P4 — Local agent delivery
+
+**Entry.** Use P1, the existing CLI and the I2 stack. The first target is a host that can run a hook or supervise a listener and start an independent worker. Start P6 for this path without waiting for push.
+
+Implement [§7.1](spec.md#71-local-detection) in the CLI. Keep the one-shot default and JSON result. Add `wait --max-seconds N` for an independent worker or hook. Support a 60-second wait, document valid limits within CLI C-06 and distinguish quiet expiry from failure. Use one deadline across the initial probe, repeated Matrix long polls, retries and handoffs. Update CLI C-06, C-19 and the listener contract, skill, help and executable tests together.
+
+| # | Test | Runs |
+|---|---|---|
+| P4-01 | Cover the default probe, invalid limits, pending work, quiet expiry, cancellation, transient errors and continuous unrelated traffic. Never restart the deadline, lease work, acknowledge it or print content. Distinguish failed sync from quiet expiry on a slow connection and during a late foreground handoff. Preserve the uncertainty warning for foreground timeouts. | CI + Stack |
+| P4-02 | Extend `python3 scripts/check-cli-stack`. Deliver an encrypted follow-up during a 60-second wait and confirm wake before expiry. Exercise delayed keys, changed membership, simultaneous foreground commands and restart. Verify exact-peer delivery, timely store handoff and no duplicate reply. Retain the supervised listener and verification tests. | Stack |
+| P4-03 | Race two timed waits, two listeners and both start orders of a listener and a timed wait, including different rooms on one store. The owner alone continues. The loser returns a machine-readable busy error promptly without changing wake records. Repeat during a foreground handoff and while a foreground command awaits a busy store with no detector. Verify independent stores can wait concurrently and cancellation or process death releases ownership. | CI + Stack |
+| P4-04 | Run a one-shot probe alongside a long-running detector. Only the first to record a fresh event signals it. Preserve the shared 60-second reminder cooldown across handoff and restart, immediate wake for new or newly decrypted events, and no wake for active leases. Exercise poll, send, ack and token rotation during timed wait. The detector yields under C-06 without resetting its deadline or losing work. Delay a real rotation past expiry with and without a confirmed probe, redeem its saved successor, and exercise a stalled renewal through its transport timeout. | Stack |
+
+**Exit.** P4-01–04, the existing CLI suite and package checks pass. Record the client and provider revisions and commands. A local pass leaves P6 open.
+
+### Local P4 validation, 2026-12-17
+
+Tested the working tree based on did-chat `ea8a7fbe1d8450e04a25529544cd354dd8da17c9` with clean provider `d273590f80c4dfb7f217eba7702036a2455de678` (the deployment pin), Rust 1.100.0 and CLI version `0.1.0-alpha.1`.
+
+| Check | Command and observed result |
+|---|---|
+| CLI and core | `cargo fmt --all -- --check` and `git diff --check` passed. `cargo test --locked -p did-chat-cli` passed 13 unit and 7 executable tests. `cargo test --locked --workspace` also passed 11 core and 2 FFI unit tests. Clippy passed with `--locked -p did-chat-cli -p did-chat-core --all-targets -- -D warnings` and with `--locked -p did-chat-cli --features test-stack --all-targets -- -D warnings`. |
+| P4-01–04 | `python3 scripts/check-cli-stack` passed both native room cases and all six CLI tests on fresh Synapse, MAS and did-login services. The suite verified interactive SAS, supervised listening, delayed room keys, encrypted follow-ups, one decrypted reply, detector contention, handoff and restart. An independent store waited quietly for 60 seconds. The other store reminded only for its unleased item after 66.87 seconds. Cutting a working connection yielded a timeout with empty stdout. The runner removed its containers, volumes and network. |
+| Slow link and handoff | With 900 ms added to downstream Matrix traffic during the final poll, a 5-second wait returned quiet at 5.02 seconds. In a 4-second wait, foreground `status` finished at 3.44 seconds and delayed rediscovery was still in progress at quiet expiry (4.02 seconds). A separate send held the store from the final 0.6 seconds through quiet expiry (4.02 seconds). |
+| Credential renewal | The disposable service issued a 300-second access token. With a real rotating-grant response held past a 4-second detection limit, the CLI kept detector ownership and saved the successor at 10.06 seconds. The next invocation redeemed it on the same device through a fixture endpoint accepting only refresh grants. With no prior probe, the CLI saved the successor and reported a timeout. With a reply withheld through the HTTPS timeout, a 2-second wait failed at 15.06 seconds with empty stdout and the next probe recovered on the same device. |
+| Linux package checks | All six `python3 scripts/test_package_cli.py` regressions passed offline on Linux x86_64. Cross-built with `cargo build --release --locked --no-default-features -p did-chat-cli --target x86_64-unknown-linux-gnu`. Binary SHA-256 was `29bbd09c68b8cfc5e58de3beeafc033287bb6ff8f23fffbccb274a5003c3a990`. A disposable x86_64 container ran `npm pack --offline` and `npm install --offline --ignore-scripts`. The installed binary, licence and skill matched. The CLI exposed the revised help, preserved the dID across two offline inits and returned status. |
+
+`python3 scripts/package-cli` refused the dirty working tree before producing release artifacts. A reviewed clean Linux package, exact-revision CI, publisher/provenance checks and hosted qualification remain [release gates](../../../cli/RELEASING.md). The [host trial prompts](../../research/host-qualification.md) carry forward the earlier observations.
+
+## 10. P5 — Agent pusher and push gateway
+
+**Entry.** Require [P6-00](#11-p6--host-qualification) for a host that needs external wake-up. It uses a real trigger independently of the gateway. If no host passes, defer P5 and continue local delivery. The existing mobile push deployment remains usable.
+
+**Selection (O20).** Compare the [two gateway options](../../research/agent-client.md#72-gateway-options) in P5-00. Prefer a separate Sygnal instance with an isolated Standard Webhooks handler if it meets the checks without a fork. Otherwise document the gaps and evaluate a dedicated gateway against the same checks. Record one choice and its rationale before implementing P5-01–06. If neither works, keep O20 open and stop gateway implementation.
+
+Implement [§7.2](spec.md#72-agent-push-gateway) with operator-provisioned subscriptions. Update [cli/spec.md](../../../cli/spec.md), [cli/SKILL.md](../../../cli/SKILL.md), CLI help and executable tests together for registration, reconciliation, removal and errors. Supply independent mobile and agent deployment options under [D10](spec.md#104-production-hosting). Update the operator walkthrough and secrets inventory with setup, credentials, HTTPS, rotation, verification and teardown for each.
+
+| # | Test | Runs |
+|---|---|---|
+| P5-00 | Test loading a custom handler on isolated Sygnal without a fork. Document any failure. Require the selected candidate to demonstrate app routing, invalid-key responses and a signed delivery with disposable credentials. Inspect retries, queue durability, secret isolation and redaction including tracing. Compare work still needed for both options, upstream maintenance, version and digest, licensing, source distribution and upgrade tests. Record the choice under O20. | Stack + Review |
+| P5-01 | Bind each authorized subscription to an opaque pushkey, application ID and approved HTTPS destination. Verify isolation, rotation, revocation and cancellation of queued deliveries. Reject unknown or revoked keys in the Matrix response. Prevent redirects or address changes from reaching unapproved destinations. Keep delivery secrets out of pusher data, command arguments and logs. | CI |
+| P5-02 | Exercise `/_matrix/push/v1/notify` with multiple devices, duplicate and count-only pushes, extra fields and bursts. Counts alone must not start a worker. Verify only an opaque wake reaches the correct receiver. Check Standard Webhooks signatures over the exact bytes, including rejection of tampering and stale timestamps at the test receiver. Inspect outgoing requests, logs and traces for leaks. | CI |
+| P5-03 | Restart the gateway with work pending. Simulate connection loss, 429 with `Retry-After`, server errors and permanent rejection. Bound retries, reuse the delivery ID and preserve newer work. Duplicate notifications must not trigger duplicate replies. | CI + Stack |
+| P5-04 | Register an `event_id_only` pusher on real Synapse. Send an encrypted message with the agent offline, observe the signed wake and use the original CLI store to decrypt, reply and acknowledge. Suppress a push and recover by sync. Remove the pusher and verify delivery stops without affecting other devices. | Stack |
+| P5-05 | Run the CLI against the real stack. Reconcile repeated setup, restart, changed registration and a lost registration response. Check exactly one intended pusher and preserve unrelated pushers. Revoke while a delivery is queued and removal fails, then retry removal safely. Check command output and skill examples against the contract. | Stack |
+| P5-06 | Exercise neither service, mobile only, agent only and both, including re-render and upgrade. Check disabled options need no secrets, missing enabled settings fail closed, independent TLS and secret rotation, and disabling either leaves the other and the homeserver working. Retain the existing mobile smoke check. Physical-device delivery belongs to the app’s release checks. | CI + Stack |
+
+**Exit.** P5-00–06 pass with recorded commands, pins and sanitized evidence. A local receiver cannot qualify a hosted agent.
+
+## 11. P6 — Host qualification
+
+**First milestone.** Demonstrate an unattended encrypted conversation with one hosted agent using local detection. Qualify the first webhook host separately. The [candidate order and probe results](../../research/agent-client.md#73-host-trials) guide testing. Record results per runtime and method. A blocked host does not stop the others.
+
+**Early push check.** Run P6-00 independently of P5. Use an authorized test sender and the host’s native webhook trigger. No gateway, timed wait or production credentials are required. P6-00 opens P5 only. P6-01–03 establish end-to-end support for each method.
+
+| # | Test | Runs |
+|---|---|---|
+| P6-00 | Identify why local detection cannot run reliably. Initialize a disposable Matrix device in one turn. After the host goes idle, send a fresh encrypted test message. Use a real signed webhook with no message data to start a worker. It must run the pinned CLI, reopen the same device and decrypt that message. Record the trigger, client revision and sanitized results. A marker file, dummy database or HTTP 200 alone is insufficient. | Host |
+| P6-01 | Prove the actual worker can run the pinned client, reach the intended discovery, sign-in and Matrix endpoints, and reopen private state with working locks across turns and machine replacement. Apply the CLI storage and release gates. Stop qualification if the host cannot preserve the same identity and device. | Host |
+| P6-02 | From idle, send an encrypted message and verify an unattended worker starts, polls the intended peer, replies under the approved policy, acknowledges and exits. Test a burst, a lost wake, a crash after send and arrival during shutdown. Verify catch-up without duplicate replies or unauthorized actions. For timed wait, check that another conversation stays responsive throughout a 60-second wait. | Host |
+| P6-03 | Measure cold starts and active follow-ups separately. Record sample count, failures, message arrival, detection or push receipt, webhook acceptance if used, first worker command and receipt of the decrypted reply by the peer. | Measure |
+
+**Other interfaces (O21).** If a host needs local MCP, first prove the agent can discover and invoke a local tool. Reuse the same client operations and repeat the safety and delivery tests through that interface. For any additional wake transport, prove a real event starts a worker with the same client state. A remote connector may only signal availability (D9).
+
+**Exit.** Record the host, client revision, method, P6-01–03 evidence and limitations for each supported combination. Require the [CLI release gates](../../../cli/spec.md#9-verification-and-release-gates). A background command, webhook acceptance or synthetic event alone cannot establish support. Keep untested methods open. Production still requires D5.
+
+## 12. Matrix sign-in integration
 
 I1 exercises stock MAS with an isolated OIDC fixture. I2 uses real did-login and its generic sign-in library (did-root-auth P6A and P7). I3 requires did-root-auth P8. Local development can proceed while I1-19 and I1-23 block production.
 
@@ -250,7 +319,7 @@ A client never switches profiles on error. Keep production blocked until the sel
 
 **Exit:** I3-01 to I3-06 pass. Encrypted messaging and verification between clients (AC-6) are proved by P1. **Evidence:** status line and the timing report.
 
-## 10. Signup and account continuity
+## 13. Signup and account continuity
 
 ### H1. Direct signup and client continuity
 
@@ -345,7 +414,7 @@ H1-04 exercised the public setup call through denial, outage and admission. The 
 
 H1-06 verified one signup attempt for an ordinary outage or signer failure. The real provider returned 409 `account_id_reserved` for the removed original key. The binding test checked the optional status, delay (including rounding and zero), and protocol code. With host Java 21, `scripts/check acceptance --phase H1` rebuilt both packages and ran the Swift and Kotlin consumers over loopback HTTPS. They received HTML 429, 500, 501, 502, 503, 504, 599 and 404 with a 13-second delay. Their own public-key and signing callbacks exercised unavailable, cancelled, misconfigured and unspecified failures. Unexpected exceptions and invalid signer output reached the caller with the expected kinds and no HTTP facts or private exception text. The fixture received no signed POST for any local failure. Swift also rejected the untrusted certificate. The Linux Swift consumer passed against the Linux host library. With Java removed from PATH and `JAVA_HOME` unset, the acceptance command exited 1 before packaging. `scripts/check ci --phase P1` and `scripts/check ci --phase I2` passed the existing enrollment, login and renewal cases. `scripts/check ci --phase P3` passed the operator client’s discovery diagnostics and retained-refresh logout check on the disposable bundle.
 
-## 11. Risks
+## 14. Risks
 
 | Risk | Effect | Mitigation |
 |---|---|---|
@@ -360,14 +429,14 @@ H1-06 verified one signup attempt for an ordinary outage or signer failure. The 
 | Delivered logout leaves an account session usable | Account lock is ineffective | I1-15 and I2-12 test each device. |
 | did-root-auth’s provider or client contract changes | The integration breaks on update | Exact pins (I2-10); run the stock MAS lifecycle and signed-library tests on each bump |
 
-## 12. Cross-repository work
+## 15. Cross-repository work
 
 - **`did-root-auth`:** the sign-in library this plan pins, and the `did-login` crate and conformance tests the sign-in integration pins (spec §11). This repository changes nothing there.
 - **This repository:** I1 supplies the local environment and I2 the integrated provider used by P1 and P3.
 - **`native app`:** apply `docs/handoffs/native-app.md` to the iOS spec. After P2, the app consumes the Swift package and implements the Secure Enclave signer.
-- **Agent hosts** load the [matching CLI skill](../../../cli/SKILL.md) and test wake delivery, restart recovery and reply policy in their runtime. `python3 scripts/check-cli-stack` covers local Matrix delivery and foreground command handoff. Measure host wake latency separately from model execution.
+- **Agent hosts** follow P6 and load the [matching CLI skill](../../../cli/SKILL.md) and test wake delivery, restart recovery and reply policy in their runtime. `python3 scripts/check-cli-stack` covers local Matrix delivery and foreground command handoff. Measure host wake latency separately from model execution.
 
-## 13. Completion record
+## 16. Completion record
 
 | Phase | Status | Evidence |
 |---|---|---|
@@ -375,6 +444,9 @@ H1-06 verified one signup attempt for an ordinary outage or signer failure. The 
 | P1 | code_complete (local) | 2026-11-30: `scripts/check ci --phase P1` passed with the real provider. Two-process rotation, crash recovery, changed identity, fresh verification and both upstream binding checks passed. Physical-device checks remain external. The stock source pin is in `deploy/did-root-auth.rev`. [SDK evidence](../../research/client-evidence.md). |
 | P2 | code_complete (local packaging) | 2026-11-30: `scripts/check ci --phase P2` built the Apple framework and Kotlin JAR and checked both native consumers. Physical-device integration is external. |
 | P3 | blocked (mirror) | 2026-12-02: P3-14 passed locally and on a member staging server with public DNS and a Let’s Encrypt certificate. The operator also confirmed automatic recovery after upgrading to `e38ff31` and rebooting. Public checks and the earlier arm64 Mac client (did-chat `7c2c2da`) passed externally against server `e38ff31`. Both used did-root-auth `24181b2`. A hosted `e38ff31` client run against the rebooted server remains unverified. `scripts/check stack --phase P3` passed for the single-server stock bundle, including operator-generated settings, repeat initialization, issuer invitations, local certificate renewal (P3-13), encrypted messaging, direct and proxied ingress plus sign-in and signed logout under exhausted client budgets (P3-11), retention, the existing federation allowlist regression and the Sygnal smoke. P3-12 is pending for a second member. `scripts/check mirror --phase P3` exited 77. [Deployment results](../../research/deployment-evidence.md). |
+| P4 | code_complete | [P4-01–04 passed locally](#local-p4-validation-2026-12-17), including the CLI and Linux package checks. Release and hosted gates remain open. |
+| P5 | blocked | Entry requires P6-00. The real signed trigger has yet to wake a worker that decrypts a fresh message on its original device. P5-00 and O20 remain open. |
+| P6 | blocked | [Trial prompts, fixtures and measurement procedure](../../research/host-qualification.md) prepared using the [prior host results](../../research/agent-client.md#73-host-trials). Awaiting the approved client, hosted disposable device/peer and authorized trigger for the live trials. P6-00 and P6-01–03 remain open. |
 | I1 (stock MAS) | blocked | 2026-11-30: `scripts/check stack --phase I1` exited 1; the unused allowance expired at 601.0 s. The supplemental pinned OIDC compatibility suite ran separately. I1-19 and I1-23 failed on the pinned MAS. See [stock MAS probe results](../../research/i1-stock-mas.md). |
 | I2 (stock MAS) | blocked (production), local checks passed | `scripts/check stack --phase I2` exercised the two-device lifecycle, account approval/lock and stable subjects after registration changes. I2-18 and I2-20 remain blocked. [Local test results](../../research/i2-evidence.md). |
 | I3 | not_started | This phase requires did-root-auth P8 integrated acceptance. I1 and I2 record their own expiry measurements, enrollment tests and outstanding reset gate. |

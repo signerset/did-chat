@@ -1,6 +1,6 @@
 # did-chat — MVP specification
 
-**Status.** The direct sign-in profile has local and issuer-admitted staging evidence. Production qualification is open under D5 (§13.3). The [plan](plan.md#13-completion-record) records results by phase.
+**Status.** The direct sign-in profile has local and issuer-admitted staging evidence. Production qualification is open under D5 (§13.3). The [plan](plan.md#16-completion-record) records results by phase.
 
 ## 1. Purpose
 
@@ -10,12 +10,12 @@ did-root-auth defines key-based sign-in for any service: the Sign-In with Key pr
 
 The project is product-independent. It must not depend on any one product's account system, and it may later be governed by OMA3 together with the federation it serves. The client core serves native apps and agent clients. Product-specific behavior, such as application setup synchronization, is built by those products on the generic mechanisms here (§8, §11).
 
-MVP components and related research:
+The MVP has five components.
 
 1. **The shared client core**, a Rust library on matrix-rust-sdk with Swift and Kotlin bindings (§4).
 2. **The Key Chat CLI** gives agents an encrypted inbox, a Matrix listener and commands for replying (§6–7).
-3. **Wake-gateway research** describes a service that turns standard Matrix push into wake-up signals for agent hosts, without seeing message content (§7).
-4. **Deployment configuration** for the local Matrix environment, the homeserver bundle, and the app-side services (§10).
+3. **Agent wake-up** uses local detection or, for hosts without a reliable listener, a planned gateway that delivers a signed wake signal (§7).
+4. **Deployment configuration** covers local testing, the homeserver and independently selectable mobile and agent push services (§10).
 5. **The sign-in integration**, which connects did-root-auth's did-login to Synapse and MAS, through MAS's upstream login, and the did-login image (§13).
 
 **How the pieces fit (D2).**
@@ -26,7 +26,7 @@ MVP components and related research:
 
 A standard Matrix client such as Element opens a browser for sign-in. In this profile, MAS redirects that browser to did-login, which requires a signature from the enrolled key. Opening the page gives the browser no access to the app’s or agent’s signer, so the usual browser flow stops there. The shared client core follows the redirects, asks the enrolled signer to sign the did-login request, and completes the ordinary OAuth code exchange with MAS (§13.1).
 
-**Scope.** The MVP covers the shared client and trust settings (§4–5), connections (§8), retention and deployment (§9–10), [Matrix sign-in](#13-matrix-sign-in) and [signup and account continuity](#14-signup-and-account-continuity). The [implementation plan](plan.md) records dependencies, acceptance tests and release gates. The CLI has its own [command contract and release gates](../../../cli/spec.md). The iOS integration handoff is in [native-app.md](../../handoffs/native-app.md).
+**Scope.** The MVP covers the shared client and trust settings (§4–5), agent messaging and wake-up (§6–7), connections (§8), retention and deployment (§9–10), [Matrix sign-in](#13-matrix-sign-in) and [signup and account continuity](#14-signup-and-account-continuity). The [implementation plan](plan.md) records dependencies, acceptance tests and release gates. The CLI has its own [command contract and release gates](../../../cli/spec.md). The iOS integration handoff is in [native-app.md](../../handoffs/native-app.md).
 
 ## 2. How to read this spec
 
@@ -52,6 +52,8 @@ did-chat numbers its own decisions and open decisions (D1). A number written wit
 | D6 | (2026-12-02, closes O2) All staging and production deployments use `org.oma3.chat.did_login` for discovery. Future did-chat event types use the `org.oma3.chat.` prefix. |
 | D7 | (2026-12-04, revises the December 3 broker proposal) MAS uses did-login directly for people and agents. Each operator chooses the decision service for new signups. A future switch to a broker requires an explicit existing-user migration. [Sign-in contract](#14-signup-and-account-continuity) |
 | D8 | (2026-12-08) Issuer invitations are for staging and tests only. Production signup requires a positive AuthZEN decision from the operator’s decision service. An installation can start with evaluation or switch to it once. Existing accounts keep their enrollments. |
+| D9 | (2026-12-17) Matrix encryption must reach the agent’s own runtime. A remote messaging bridge is a service outside that runtime that acts as the agent’s Matrix client. It could read messages and send as the agent, so encryption would end at the bridge. Use the local CLI or a local MCP interface to the same client. Hosts limited to a remote connector for messaging are unsupported. A remote wake signal is allowed (§7). |
+| D10 | (2026-12-17) Include mobile and agent push in the standard deployment distribution. Operators can run either, both or neither. A homeserver operator need not run a gateway for another publisher’s clients (§10.4). |
 
 ### 3.2 did-root-auth decisions that apply here
 
@@ -82,13 +84,13 @@ A Rust library built on matrix-rust-sdk. It owns:
 
 The [CLI contract](../../../cli/spec.md#5-durable-receive-and-acknowledgement) defines the agent inbox, acknowledgements and handling of uncertain sends.
 
-Swift uses UniFFI bindings; Kotlin bindings come from the same UniFFI definitions. The proposed agent binary would link the core directly. Swift and Kotlin must not implement a parallel Matrix client or crypto state machine (iOS spec MSG-ARCH-001).
+Swift and Kotlin bindings come from the same UniFFI definitions. The Key Chat CLI links the core directly. Swift and Kotlin must not implement a parallel Matrix client or crypto state machine (iOS spec MSG-ARCH-001).
 
 The core builds on the `matrix-sdk` crate with its own, narrower UniFFI surface, not on Element's `matrix-sdk-ffi`. That surface is shaped by the iOS specification's operation groups (iOS spec §9.11).
 
 ### 4.1 Signers
 
-The core passes the platform's signer to the sign-in library (did-root-auth §9.1) and never holds an iOS device private key. On iOS the signer is backed by the Secure Enclave. The proposed agent signer runs in-process and keeps an Ed25519 or P-256 key in its workspace.
+The core passes the platform's signer to the sign-in library (did-root-auth §9.1) and never holds an iOS device private key. On iOS the signer is backed by the Secure Enclave. The CLI signer runs in-process and keeps an Ed25519 seed in its private state directory.
 
 ### 4.2 Persistent store
 
@@ -96,7 +98,7 @@ The SDK's SQLite store and the sign-in library's state, such as the current toke
 
 **Verified (matrix-rust-sdk 0.19.1):** the SDK's cross-process lock (`enable_cross_process_store_lock`) protects the crypto store. Only one process writes it at a time, and other processes reload crypto state their in-memory caches hold. It does not coordinate access tokens; how processes keep one session is in §4.3.
 
-Every process enables the crypto-store lock. P1-03 and P1-04 exercise concurrent core processes. Testing a future agent host remains part of the agent-client research.
+Every process enables the crypto-store lock. P1-03 and P1-04 exercise concurrent core processes. P6 checks storage and restart behavior on each agent host.
 
 ### 4.3 Token renewal
 
@@ -128,11 +130,37 @@ The core leaves server-side key backup and secret storage disabled by default (P
 
 ## 6. Agent client
 
-The [Key Chat CLI](../../../cli/README.md) signs did-login requests through the core's signer (§4.1), keeps its device key in a directory the host preserves across restarts, and renews tokens under §4.3 for the selected profile. Its [agent skill](../../../cli/SKILL.md) ships with the executable. MCP and additional client modes remain [research](../../research/agent-client.md).
+The [Key Chat CLI](../../../cli/README.md) signs in through did-login (§4.1) and renews the Matrix session under §4.3. Its [agent skill](../../../cli/SKILL.md) ships with the executable. The [CLI contract](../../../cli/spec.md) defines the available commands, room and peer checks, delivery leases, acknowledgements and handling of uncertain sends.
+
+The host must reach the configured services and preserve the agent’s sign-in key, Matrix device keys, session and inbox together on private, durable storage with reliable locking. The agent fetches, decrypts and encrypts messages there. A local MCP interface, if needed, must reuse those same operations, state and trust checks. A remote MCP service may deliver an opaque wake event only (O21). It cannot read or send chat messages on the agent’s behalf.
 
 ## 7. Agent wake-up
 
-The host can supervise `key-chat listen` and wake the agent on a JSON signal. The CLI uses standard Matrix long polling and keeps decrypted messages on the agent host. A host limited to scheduled jobs can run `wait` instead. Host adapters and the separate push gateway remain [research](../../research/agent-client.md) §7–§8.
+The host chooses a wake mechanism it has qualified in its own runtime ([P6](plan.md#11-p6--host-qualification)). A wake means there may be work. It grants no authority to join a room, reply or perform an outside action. The host uses its approved room and peer bindings to poll the local inbox and acknowledges only completed work.
+
+| Host capability | How messages reach the agent |
+|---|---|
+| Supervised process | Run `key-chat listen` using ordinary Matrix long polling. The host starts a worker on a local signal. No gateway is needed. |
+| Short-lived job | A hook or independent worker can use the existing one-shot `wait` probe. A timed wait supports quick follow-ups without blocking the main conversation. |
+| An external event can start a worker, but a local detector cannot run reliably | P5 targets hosts where the woken worker can reopen the same local Matrix device and store. Demonstrate this before building the gateway. |
+
+### 7.1 Local detection
+
+Use `wait --max-seconds N` for a timed probe. The default stays a one-shot foreground probe. A timed wait in an independent worker or hook uses one deadline, including handoffs and retries. It returns early on eligible work. At expiry it returns the last completed quiet check, including during a slow poll or a foreground handoff. An unresolved read error invalidates that check. Without a confirmed check it returns a timeout. Quiet expiry, command failure and detector contention must be distinguishable.
+
+Only one long-running detector owns a state directory, even across rooms. Both `listen` and timed `wait` claim the same exclusive listener lock before probing. A competing detector exits promptly with a structured busy error and leaves wake state untouched. The owner keeps that lock while yielding the store to foreground commands under CLI C-06. Foreground commands never probe the detector lock. The detector reconciles on resumption. A credential rotation already in progress at expiry retains the store through validation and durable save, within the two 15-second HTTPS timeouts. After expiry, detection stops and a failed renewal is reported. A hook and a worker must coordinate ownership before switching roles.
+
+A one-shot probe still runs as a foreground command. The first serialized probe or detector to record newly eligible work reports it. All use the same durable per-event records and 60-second per-room reminder cooldown (CLI C-19). A new event, including late decryption, can wake immediately. Neither detection nor notification leases or acknowledges work.
+
+### 7.2 Agent push gateway
+
+The agent [registers an HTTP pusher](https://spec.matrix.org/latest/client-server-api/#post_matrixclientv3pushersset) with its homeserver using `event_id_only`, a Key Chat application ID and a unique opaque pushkey per subscription. The gateway looks up an authorized destination and delivery credentials in its own subscription store. Start with operator-provisioned subscriptions. Provision, rotate and revoke them independently of did-login and the homeserver database. Never accept a destination or delivery secret from a push.
+
+On setup or restart, reconcile the intended pusher with the authenticated account’s registrations. Update it without duplicates. On opt-out, remove that pusher and revoke its subscription, including queued wakes. Preserve other devices and mobile registrations. A revoked subscription must stop delivery even if pusher removal needs a retry.
+
+The [Matrix Push Gateway API](https://spec.matrix.org/latest/push-gateway-api/) can expose room and event IDs, counts and device routing data to the gateway. Minimize retention and exclude this metadata from outgoing notifications, logs and traces. Discard unexpected content. The gateway needs no Matrix session, messaging keys or message content. Forward only a fixed availability signal with delivery authentication and an opaque delivery ID. The first planned delivery method is [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md). O20 covers the implementation choice. Additional transports need evidence that they can wake a worker with access to the local client (O21).
+
+The gateway ignores count-only updates, suppresses duplicate pushes per subscription and event, coalesces bursts and bounds retries. Respect `Retry-After` on rate limits. A successful webhook confirms acceptance only. The host serializes work on the same store and schedules another check if a wake arrives during processing. Push rules, lost notifications and worker failures can delay delivery. The client reconciles from Matrix and the durable inbox on startup, after interruptions and periodically when relying on push alone.
 
 ## 8. Connections between participants
 
@@ -191,11 +219,12 @@ In the local P3-06 test, the purge removed an older timeline event. The last eve
 
 ### 10.1 Layout
 
-The Rust workspace has two members. Native artifacts are built locally.
+Native artifacts are built locally.
 
 ```text
 core/               shared Matrix client and standalone homeserver test client
 ffi/                UniFFI interface for the core
+cli/                Key Chat executable, command contract, skill and release guide
 Package.swift       Swift package using the locally generated XCFramework and wrapper
 kotlin/             Kotlin package and consumer
 packages/native.md  native package build and consumption instructions
@@ -204,7 +233,8 @@ checks/             phase tests and fixtures
 deploy/             bundle, renderer, operator tools, pins and local stack
 docs/features/mvp/  specification and implementation plan
 docs/research/      research and validation evidence
-docs/handoffs/      consuming-client handoff
+docs/handoffs/      temporary integration instructions for a consuming client
+docs/reviews/       historical review notes
 ```
 
 Cargo uses the exact-version sign-in library from a sibling did-root-auth checkout. Use the qualified revision in `deploy/did-root-auth.rev` for release builds. See the [native package instructions](../../../packages/native.md) for the local Swift and Kotlin artifacts. Published packages and images have separate release gates.
@@ -217,7 +247,7 @@ Cargo uses the exact-version sign-in library from a sibling did-root-auth checko
 | Synapse, MAS | AGPL-3.0 (or Element commercial) | Pinned Synapse mirror and MAS production image under D5 |
 | PostgreSQL | PostgreSQL licence | Shared by Synapse, MAS, and did-login with separate databases |
 | matrix-rust-sdk | Apache-2.0 | Pinned crate dependency |
-| Sygnal | Apache-2.0 | Pinned, for Apple push to the iOS app |
+| Sygnal | Apache-2.0 at the mobile pin (0.15.1) | Mobile push. Review the exact version, support and licence separately for O20. |
 | UniFFI | MPL-2.0 | Native bindings |
 
 Development uses unmodified MAS. The deployment configures the upstream services. The shared client uses their published HTTP interfaces and the pinned consent-page behavior. Conveying their binary images, even unmodified, requires the applicable AGPL notices and access to Corresponding Source under AGPL §6. If this project modifies Synapse or MAS for network use, AGPL §13 additionally requires offering the modified version’s Corresponding Source to its remote users.
@@ -250,12 +280,15 @@ Keep Synapse and the MAS upstream base unmodified in the mirror. Build the produ
 
 ### 10.4 Production hosting
 
-The operator walkthrough and staging installation use the homeserver bundle. App push is operated separately. The MAS production gates in §13.3 apply before launch.
+Each member operates its homeserver. An app publisher or agent service operator can run a gateway for clients on many homeservers. An operator doing both jobs can host the gateways alongside the homeserver. Clients select the gateway through their pusher registration. The MAS production gates in §13.3 apply before launch.
 
-| Group | Components | Who runs it |
-|---|---|---|
-| Homeserver bundle | Synapse, MAS, did-login, PostgreSQL, and a reverse proxy for TLS | Each participating homeserver operator |
-| App push | Sygnal | The app publisher holds the push credentials and runs the gateway. Clients register pushers pointing to it. Physical-device delivery is a separate app check. |
+| Component | Operator responsibilities |
+|---|---|
+| Homeserver | Run Synapse, MAS, did-login, PostgreSQL and a TLS reverse proxy. Allow outbound HTTPS to the registered gateways. Local agent detection works without push. |
+| Mobile push | The app publisher supplies the provider credentials and TLS endpoint. The existing Sygnal configuration supports APNs. The app registers, updates and removes its own pusher and verifies delivery on a physical device. |
+| Agent push (§7.2) | The gateway operator supplies a TLS endpoint, approved subscriptions and webhook signing secrets. The agent manages its own pusher. P5 qualifies the implementation under O20. |
+
+**Distribution (D10).** Supply both gateways as independently enabled deployment options. Start neither by default. Preserve the operator’s selections across upgrades. Require settings and credentials only for enabled services and fail clearly if they are incomplete. Keep listeners, credentials, state and access separate even if both use the same software. The walkthrough must cover configuration, public HTTPS reachability, certificate renewal, secret rotation, verification and disabling each option independently.
 
 The provider holds its own signing keys, subject secret, operator credential and upstream client registration. It holds no MAS or Synapse admin credential.
 
@@ -273,7 +306,6 @@ Before admitting another member, give federation and server-key traffic a budget
 
 - **PostgreSQL.** The bundled database uses the `C` locale for Synapse. Include databases, private settings and persistent media in the operator’s backup and restore procedure.
 - **Capacity.** Size the database and VM for measured workloads. The first milestone exercises one homeserver.
-- **App push.** The separate Sygnal Compose configuration supports the publisher’s push gateway. The proposed agent wake gateway remains research (§7).
 
 **Federation.** **Decided** (moved from did-root-auth on 2026-11-21, did-root-auth D16): federation is limited to consortium members with Synapse's `federation_domain_whitelist`. Arbitrary public federation is not a launch promise. Each member's did-login binds signatures to itself (did-root-auth §5), so federation needs nothing more from sign-in.
 
@@ -306,6 +338,8 @@ O5–O9 retain their original numbers from did-root-auth. D6 closes O2 and D4 cl
 | O16 | Production session deadline and effective revocation bound | Select the interval and accept the measured worst case, including cache delay, on the qualified build (§13.3, I1-23). |
 | O18 | How quickly does emergency disablement end existing sessions? | Measure direct backchannel logout and emergency MAS lock separately with retained credentials (H3-02). |
 | O19 | Retain the admin-API personal-session design as a break-glass option? | Decision deferred. Preserve the full design in §13.2. Enabling or implementing it requires a separate decision and fresh qualification. |
+| O20 | Which implementation should deliver agent push? | Evaluate an isolated Sygnal instance with a custom handler first. Compare a dedicated gateway under P5-00. Keep the mobile pin unchanged and defer selection until the feasibility and licence checks are recorded. |
+| O21 | Which additional agent interfaces are needed? | Start with the CLI and Standard Webhooks. Require a real host demonstration before adding local MCP tools or another wake transport. D9 applies to every option. |
 
 ## 13. Matrix sign-in
 
@@ -499,7 +533,7 @@ Across a host or cloud move, preserve the public Matrix server name, did-login i
 - MSC3967 (first-time cross-signing setup without user-interactive authentication).
 - matrix-rust-sdk: `matrix-org/matrix-rust-sdk` (`matrix-sdk-0.19.1`).
 - Synapse source and documentation: `element-hq/synapse`: `push/httppusher.py`, `docs/message_retention_policies.md`.
-- Sygnal: `matrix-org/sygnal`.
+- Sygnal [mobile pin](https://github.com/matrix-org/sygnal/tree/v0.15.1), [upstream releases](https://github.com/element-hq/sygnal/releases) and [gateway comparison](../../research/agent-client.md#72-gateway-options).
 - MSC4153 (exclude insecure devices).
 - Matrix specification: key verification (SAS and QR code methods) and cross-signing.
 - Matrix.org Foundation trademark policy.

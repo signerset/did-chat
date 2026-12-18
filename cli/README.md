@@ -27,8 +27,9 @@ polling. When the server has new events, it can answer immediately.
    messages from the inbox and room history.
 
 The host supervises the listener and decides how to wake the agent. Hosts that
-can only schedule short jobs can use `wait` instead. The CLI never installs
-hooks or replies automatically.
+schedule short jobs can use a one-shot `wait` or run `wait --max-seconds 60`
+in an independent worker. Each store supports one listener or timed wait.
+The CLI never installs hooks or replies automatically.
 
 ## Requirements and limits
 

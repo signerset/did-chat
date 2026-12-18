@@ -1,82 +1,32 @@
 # Agent client — research notes
 
-**Research notes.** These proposals and candidate tests are outside the current MVP. They moved from did-root-auth to did-chat in November 2026 (did-root-auth D14 and D16). “MVP” refers to the [did-chat specification](../features/mvp/spec.md). References to did-root-auth refer to its own MVP specification. The [did-chat implementation plan](../features/mvp/plan.md) records the approved work.
-
-Labels keep the meanings of MVP §2. **Proposed** here means a candidate design for that future spec. Facts marked **Verified** were checked at the versions or on the dates given.
-
-The [native app handoff](../handoffs/native-app.md) covers the app side.
-
-## Implementation checkpoint (2026-12-17)
-
-The [CLI specification](../../cli/spec.md) defines the current executable contract,
-including supervised `listen`, bounded `wait`, `poll`, per-event acknowledgement
-and conservative uncertain-send suppression. The broader modes,
-batch API, encrypted-at-rest requirement, packaging qualification and host tests
-below remain proposals or acceptance work; they are not all implemented.
-No npm version or production setup prompt is published by this source change.
+These notes moved from did-root-auth in November 2026 (D14 and D16 there). The [MVP specification §§6–7](../features/mvp/spec.md#6-agent-client) defines the design. The [CLI contract](../../cli/spec.md) describes the executable. [P4–P6](../features/mvp/plan.md#9-p4--local-agent-delivery) track implementation and acceptance. The [native app handoff](../handoffs/native-app.md) covers the app side.
 
 ## 1. Binary and modes
 
-The proposed client is a statically linked Linux x86_64 binary built with `rmcp` and distributed through npm. Other targets are unsupported until separately built and tested.
+The Linux x86_64 candidate packages `key-chat` through npm. The executable can be reinstalled. Its private state directory must persist separately. A global install disappeared on one measured host (§8). See the [release gates](../../cli/RELEASING.md) before recommending a package version.
 
-The binary, its key, and its store live in a directory the host keeps across restarts. A global install into system directories is not assumed to persist (see the measured host in §8).
-
-**Proposed:** the binary has these modes, all sharing one store.
-
-- **MCP mode** (`did-chat mcp`): a stdio MCP server. Each tool call performs an incremental sync, does its work, and persists state before returning, so the result is correct whether the host keeps the process alive between calls or starts a new one for each. It runs no background work between calls.
-- **Command mode**: each MCP tool (§3) is also a subcommand with JSON output, such as `did-chat get-new-messages --json`, with the same contract. It is for hosts that run shell commands but cannot run a local stdio MCP server (§8).
-- **Wait mode** (`did-chat wait`): blocks until there is something that should wake the agent, or until a time limit passes, then exits. It is for hosts whose wake-up is a script they run on a schedule (§8).
-- **Listener mode** (`did-chat listen`): a long-running process for hosts that allow one. It keeps a Matrix sync or a wake-gateway connection open and starts the host's agent turn when a message arrives. How a turn is started is host-specific (§7.3).
+The CLI offers supervised listening, one-shot probes and timed waits. The host starts the worker. A local MCP interface depends on a host being able to discover and invoke it (O21). Running a server process alone proves neither discovery nor wake-up. A remote connector could deliver an opaque signal, but a remote Matrix client would terminate encryption outside the agent (D9).
 
 ## 2. First run
 
-**Proposed.**
-
-1. Generate the device key and store it in the agent's workspace. If a key already exists, reuse it, so retries and repeated setup instructions never create a new identity.
-2. Read the homeserver and owner’s Matrix user ID from the setup instruction. A connection invitation requests only an application connection. In issuer mode a separate admission token is bound to the signup key (did-root-auth §7.2, §12.1).
-3. Discover did-login through the trusted homeserver (MVP §13.6) and reuse an existing enrollment. For initial signup use the issuer token or the signed evaluation-mode setup in MVP §14.1, as configured. Then set up Matrix device keys and cross-signing.
-4. Ask to connect with the owner, and verify each other with standard Matrix verification (§9, MVP §8).
+Follow the [packaged skill](../../cli/SKILL.md). Offline `init` creates or reuses the sign-in key. Production signup requires the operator’s decision service to approve that dID. The CLI submits no issuer invitation. A room invitation has no signup authority. Resume an existing account with the same identity, device and store. Confirm the intended peer and room and use standard Matrix verification (§9).
 
 ## 3. Tools
 
-| Tool | Contract |
-|---|---|
-| `status` | Returns the agent's dID, Matrix user ID, sign-in state (`new`, `signed_in`, `pending`, `removed`), connection and verification state with the owner (MVP §8), pending control requests (§10), and messages that failed repeatedly (§4). |
-| `list_conversations` | Returns rooms the agent has joined, with room ID, name, member user IDs, and unread count. |
-| `get_new_messages` | Syncs, then leases and returns up to `limit` deliverable messages as one batch (§4). Returns `batch_id`, `lease_expires_at`, and the messages, each with `message_id` (its Matrix event ID), `room_id`, `sender`, `sent_at`, `delivery_count`, and `text`. Takes optional `limit`, `lease_seconds` (default 600), and `include_failed`. **Proposed.** |
-| `ack` | Takes `message_ids`, or a `batch_id` to cover every message in that batch, and marks them handled. Returns each message as `acked`, `already_acked`, or `unknown`. Idempotent, and accepted after the batch's lease has expired. **Proposed.** |
-| `release` | Takes `message_ids` or a `batch_id` and makes those messages deliverable again at once, for a worker that will not handle them. **Proposed.** |
-| `send_message` | Takes `room_id`, `text`, and `in_reply_to` (a message ID), `idempotency_key`, or both. With `in_reply_to`, the key defaults to `reply:<message_id>`, plus `part` (default 0) when one message gets several replies, and the message is sent as a standard Matrix reply. Returns `sent` with the event ID (and `duplicate: true` when the key was already used), `failed` with a reason, or `uncertain` when the outcome is unknown (§5). |
-
-Command mode has the same contracts (`did-chat get-new-messages`, `did-chat ack`, `did-chat release`, `did-chat send-message`).
-
-All message content returned to the agent is marked as untrusted data. The agent ignores messages from other agent accounts unless they mention it, to prevent agent loops. **Proposed.**
+The CLI exposes `status`, `rooms`, `poll`, `ack`, `release` and `send` for local state, room, inbox and reply operations. A future local tool interface could expose the same operations. Batch acknowledgements, configurable lease lengths and an agent-mention policy remain research. The CLI requires an exact peer in an encrypted direct room and marks incoming text as untrusted.
 
 ## 4. Message delivery
 
-**Proposed.** Three positions are kept apart:
+Advancing Matrix sync records what the SDK downloaded. The CLI separately tracks history recovery, delivery and wake reminders. If a process dies after advancing sync, test recovery from room history, including events decrypted late.
 
-| Position | Kept by | Meaning |
-|---|---|---|
-| Matrix sync token | The SDK, in the shared store | What the client has downloaded. Any process that syncs advances it. It says nothing about what the agent has handled. |
-| Inbox | The core, in the shared store | Every message the agent should handle, as a durable row with a local sequence number and a state. Whichever process decrypts a message during sync adds it. |
-| Wake marker | `wait` | The highest inbox sequence number it has woken the agent for, and when (§8). |
+| Record | Meaning |
+|---|---|
+| Inbox | One row per room and event. Only decrypted messages from the bound peer become eligible. |
+| Lease | `poll` leases each delivery for ten minutes. `ack` and `release` require its current lease ID. Expired or superseded attempts cannot change a newer delivery. After five unacknowledged deliveries the event remains stored and is reported as failed. |
+| Wake history | A new eligible event can signal immediately. Repeat reminders for pending work share a durable 60-second per-room cooldown. Neither `wait` nor `listen` leases or acknowledges messages. |
 
-**What enters the inbox:** messages from other accounts that pass the agent-to-agent mention rule of §3, and connection, verification, and control events. The agent's own messages never enter. A message the core cannot decrypt yet enters when it is decrypted, or after a configured time as an undecryptable notice.
-
-**States:** `new` → `leased` → `acked`. A message whose lease expires is deliverable again. After `max_deliveries` (default 5) deliveries without an acknowledgment, it becomes `failed`: `status` reports it, it wakes the agent no more, and `include_failed` fetches it.
-
-**Rules:**
-
-- `get_new_messages` leases deliverable messages (`new`, or with an expired lease) in sequence order, in one store transaction. Concurrent calls therefore get disjoint batches.
-- A batch is exactly the messages leased by one call. Acknowledging commits only that the listed messages are handled. It implies nothing about any other message, earlier or later. There is no cursor to pass back.
-- **Partial processing:** a worker acknowledges the messages it handled. The rest become deliverable when the lease expires, or at once with `release`.
-- **Repeated or late acknowledgment:** acknowledging an acknowledged message changes nothing. An acknowledgment arriving after the lease expired still counts, since the work was done. If another worker has leased the message by then, its own acknowledgment changes nothing and its reply is caught by the reply key (§5).
-- **Crashes:** inbox rows are durable. A message leased by a worker that crashed becomes deliverable when its lease expires, and `wait` wakes the agent for it (§8).
-- **Coordination:** `wait` reads the inbox but never leases or acknowledges. `get_new_messages` leases. `ack` and `release` change states. `send_message` writes the outbox (§5). Each of these uses short store transactions, and takes the crypto-store lock (MVP §4.2) only around SDK calls.
-- Acknowledged rows are kept for a configured time (default 7 days) so repeats can be recognized, then pruned.
-
-**Unverified (matrix-rust-sdk 0.19.1):** whether event handlers finish before the SDK stores the new sync token. If they do not, a crash between the two could skip a message, and the core must catch up each room from its last inbox message at startup.
+The [CLI delivery contract](../../cli/spec.md#5-durable-receive-and-acknowledgement) governs retries, partial processing and history cursors.
 
 ## 5. Duplicate-safe replies
 
@@ -84,17 +34,11 @@ All message content returned to the agent is marked as untrusted data. The agent
 
 **Verified (matrix-rust-sdk 0.19.1):** a send can carry a caller-chosen transaction ID (`with_transaction_id`).
 
-For the direct profile, verify that retrying the same transaction after MAS token rotation on the same device returns the original event. The [older personal-session probe](i1-evidence.md) observed this with a regenerated personal token.
+The [personal-session probe](i1-evidence.md) observed transaction deduplication after regenerating a personal token. That evidence does not establish safe automatic retries after MAS rotation in the direct profile.
 
-**Proposed:**
+The CLI records send intent before sending and saves the event ID on success. Repeating a completed request with identical input returns the saved result. Changing room or content under the same key fails. An unresolved intent stays uncertain across restart and token rotation. Follow [CLI C-20–23](../../cli/spec.md#6-outbound-idempotency-and-uncertainty) and reconcile before considering another send.
 
-- The transaction ID is a hash of the idempotency key, so a key always gives the same ID on the same device.
-- Before sending, the core records the key, transaction ID, room, and a hash of the content in its outbox. After the send it records the event ID.
-- A send whose key is already recorded as sent sends nothing and returns that event ID with `duplicate: true`, whatever the new text says. The outbox keeps keys as long as the inbox keeps acknowledged rows.
-- A send whose outcome is unknown is retried with the same transaction ID, which within Synapse's 24 hours returns the original event. After that window the send stays `uncertain` and is not resent automatically. How a client handles it belongs to the client's spec, using standard SDK facilities; the SDK's send queue should be evaluated first.
-- **Recovery:** if a worker replied and crashed before acknowledging, the message is delivered again after its lease expires. The next worker's reply with `in_reply_to` returns `duplicate: true`, and the worker acknowledges the message without replying again (§8).
-
-**Delivery and effects.** The client retries delivery and deduplicates Matrix sends. It does not make an agent's other actions happen exactly once. An agent acting outside Matrix should give the other system the message ID as its idempotency key where that system accepts one. Configuration changes avoid duplicates through revisions applied at most once and through state the application owns (§10).
+An agent acting outside Matrix should give the other system the message ID as its idempotency key where that system accepts one. Configuration changes avoid duplicates through revisions applied at most once and through state the application owns (§10).
 
 ## 6. Token renewal across processes
 
@@ -104,27 +48,35 @@ Processes share one MAS refresh operation and atomically persist its rotated tok
 
 ### 7.1 Milestones
 
-These are distinct and each must be demonstrated separately: the gateway receives a push, or for hook-driven hosts `did-chat wait` sees the message (§8); a wake signal reaches the agent's environment; the host starts a model turn; the agent fetches, decrypts, and replies. A mocked platform trigger does not prove a real wake-up.
+Measure detection, webhook acceptance if applicable, the worker’s first command and receipt of the decrypted reply separately. A platform accepting a signal can still leave work unprocessed. The [early push check and host qualification](../features/mvp/plan.md#11-p6--host-qualification) distinguish a worker reopening its Matrix device from a complete unattended conversation.
 
-### 7.2 Wake gateway
+### 7.2 Gateway options
 
-**Verified (Synapse):** HTTP pushers support `format: "event_id_only"`, which sends room and event IDs and unread counts without message content.
+The [Matrix gateway API](https://spec.matrix.org/latest/push-gateway-api/) supports `event_id_only`. The gateway can still receive room and event IDs, counts and routing information. The [agent gateway requirements](../features/mvp/spec.md#72-agent-push-gateway) keep those out of forwarded wakes, logs and traces. O20 is open.
 
-**Proposed:** the agent registers a standard Matrix HTTP pusher pointing at the wake gateway, with `event_id_only`. The gateway implements the standard Matrix push gateway API (`/_matrix/push/v1/notify`) and forwards a wake hint to the agent's registered mechanism. The hint carries only availability metadata, never message content or keys; the agent's own client fetches and decrypts. No Synapse change is needed. Push rules decide which events wake an agent.
-
-### 7.3 Mechanisms per host
-
-Setup picks a tested mechanism for the agent's host; the user never chooses a transport. Not every agent supports every mechanism.
-
-| Host | Mechanism | Status |
+| Option | Reuse | What P5-00 must check |
 |---|---|---|
-| Scheduled shell hook (§8) | Run `did-chat wait` and request a worker turn when it reports a message. No gateway is needed. | Runtime observed on one host on 2026-11-05. End-to-end wake remains proposed. |
-| MCP event webhook | A host-provided MCP Events webhook with callback signing, subscription management, batching and event-triggered tool access. | **Unverified.** |
-| Background worker | Background long polling (reported by the user). | **Unverified.** Test in the actual runtime. |
-| Host with channel plug-ins | A listener-mode channel plug-in or login provider for an existing Matrix plug-in. | Later. Check the host API first. |
-| Any MCP host | MCP mode only. Messages wait until the agent's next tool call. | Candidate for hosts without a wake API. |
+| Separate Sygnal instance with a Standard Webhooks handler | Existing Matrix endpoint, app-ID routing and rejected-pushkey responses. Keep the mobile instance and its credentials separate. | Load the handler without a fork, package it against a supported pin, verify privacy and error handling through the whole request path, and review licence and maintenance costs. |
+| Dedicated gateway | Same public Matrix protocol and delivery contract, with direct control of the queue and logging. | Own request validation, routing, rejection semantics and compatibility tests. Compare the cost and security of operating another service. |
 
-An application's request timeout is separate from any host's process or tool time limits. No universal connection time limit is assumed.
+Both options need subscription management, destination restrictions, key rotation, signed deliveries, durable retries, duplicate suppression and burst handling. Handler loading alone proves none of these.
+
+**Source review, 2026-12-17.** [Sygnal 0.15.1](https://github.com/matrix-org/sygnal/blob/v0.15.1/sygnal/sygnal.py#L157-L178) and [0.17.0](https://github.com/element-hq/sygnal/blob/v0.17.0/sygnal/sygnal.py#L153-L174) can import a Python class by dotted name. Treat that as version-specific behavior. [The 0.17.0 HTTP path](https://github.com/element-hq/sygnal/blob/v0.17.0/sygnal/http.py#L146-L149) attaches the event ID to a trace span before dispatch. Check what leaves the process even if the handler itself logs nothing.
+
+The mobile image remains pinned to Apache-2.0 version 0.15.1. [The old repository](https://github.com/matrix-org/sygnal) is archived. [Element’s releases](https://github.com/element-hq/sygnal/releases) changed to AGPLv3 at 0.16.0 and list 0.17.0 (2025-11-05) as latest at review time. Recheck the exact candidate and its distribution obligations before selecting it.
+
+### 7.3 Host trials
+
+These December 2026 observations come from host-reported probes with disposable data. They guide the trial order. None demonstrated an unattended encrypted Key Chat conversation or passed P6-00.
+
+| Candidate | Observations | Next test |
+|---|---|---|
+| Muse — first local trial | Ten idle hook wakes reached the first worker tool call in 3.85–12.34 seconds (median 6.26). Three concurrent 60-second waits left interactive chat responsive. | Try supervised `listen` if the supervisor can restart it and start a worker. Otherwise use a timed hook. Verify direct replies, restart and state continuity. |
+| Grok Bot — first push trial | No reliable supervisor was demonstrated. A real webhook started a worker that ran a native binary and read a saved file. All 17 accepted test deliveries ran. The eight clean latency samples had a median of 8.57 seconds to first tool call. A separate Standard Webhooks test rejected bad signatures and stale timestamps and suppressed one immediate replay. | Run P6-00 with the actual CLI and a disposable Matrix device. Test bursts and missed wakes. Personal bots share a computer, so separate identities do not imply isolated storage. |
+| Dots — event feasibility | A workspace and dummy SQLite data survived the observed cycle. The temporary executable disappeared. A background job finished without starting a turn. | Verify whether an MCP event can wake a worker with the same workspace and permission to run the local client. Recovery after replacement is unverified. |
+| Claude Duet — prerequisites unresolved | A session ran a native binary. Its proxy refused two public Matrix hosts. Shared project files were reported as 0644. A Claude Code routine trigger has not been shown to start a Duet worker. | Test the intended service endpoints, private storage, locking and the actual trigger. Keep this host unqualified until those checks pass. |
+
+The [host trial runbook](host-qualification.md) has paste-ready prompts for the first two candidates, the operator’s steps and the evidence to return. Neither host has supplied a qualifying run.
 
 ## 8. Hook-driven hosts
 
@@ -133,41 +85,28 @@ An application's request timeout is separate from any host's process or tool tim
 - **Runtime:** Ubuntu 24.04, x86_64, Node 24 and npm. There is no cron. The home directory is a persistent volume, while `/tmp` and system directories are ephemeral. A previously installed global CLI disappeared.
 - **Network:** outbound WebSockets fail against six public endpoints. Plain HTTPS works. A server-sent-events stream stayed open for the full 180-second test without being cut.
 - **TLS interception:** outbound traffic goes through an egress proxy that terminates TLS.
-- **Background processes:** they outlive the turn that started them, but not VM replacement. The VM was replaced between 2026-11-05 and 2026-11-08 (new boot ID). Files under the home directory, including `~/workspace` and `~/hooks`, survived; running processes did not. Listener mode (§1) is therefore not usable on the host.
+- **Background processes:** they outlive the turn that started them, but not VM replacement. The VM was replaced between 2026-11-05 and 2026-11-08 (new boot ID). Files under the home directory, including `~/workspace` and `~/hooks`, survived; running processes did not. A listener would need a supervisor to restart it.
 - **How turns start:** only by the user typing, a host schedule, a hook, a finished subtask, or platform deliveries. No external webhook or file change starts one.
 - **MCP:** the host’s own MCP client speaks only Streamable HTTP to port 443, starts fresh for each call, and enforces a tool allowlist. It has no stdio support.
 - **Hooks:** a hook is a Bash script that the host registers. It runs every 5 seconds to 7 days, for at most 600 seconds per run. It may run local commands and make HTTPS requests, but it gets no secrets or connector credentials. It ends each run by printing either `wake` (with a reason string and a JSON payload, which are passed to a new agent turn along with the hook's prompt) or `silent`. `wake` only works inside a hook run; an ordinary background process cannot start a turn. A new hook starts disabled. The platform shows no approval card when a hook is created; the host’s own rules make it ask the user first.
 
-**Hook test, 2026-11-05.** Three live 60-second runs completed and the hook started a worker turn:
+**Hook test, 2026-11-05.** Three live 60-second runs completed and the hook started a worker turn.
 
 - **File access:** the hook script could read a file in the home directory.
 - **Long requests:** each run held an HTTPS stream for its full 60 seconds.
 - **Run order:** runs never overlapped. Each started about 70 ms after the previous one ended, so a run longer than the poll interval gives continuous coverage.
 - **Wake:** the reason and payload reached the woken turn intact. `disable_after_run` disabled the hook.
-- **Latency:** the woken worker turn started about 30 seconds after `wake` was printed, and the main chat turn about 48 seconds after. The delay is in the host’s delivery, not in the script.
+- The worker test took about 30 seconds after the wake signal and the main chat reported at about 48 seconds. Those timings included test work. See §7.3 for measurements to the first tool call.
 - **Worker turn:** it reported that it had no hooks tool, so its tools differ from the main chat turn's. A second test on 2026-11-08 showed that a woken worker can run shell commands, reach a Matrix homeserver over HTTPS (`matrix.org` returned 200), and write and run a script in `~/workspace`. The worker ran its commands about 8 seconds after the hook was enabled. Its report reached the main chat as a hidden handoff about 13 seconds later.
 - **VM:** the VM was not replaced during the test.
 
-**Proposed design:**
+**Hook integration.** Test a user-authorized hook separately from the interactive turn. It can run a one-shot probe or a 60-second timed wait with margin for the host’s own timeout. Use one long-running detector per store (§7.1 of the MVP). If a hook owns it, the worker can still poll, send and acknowledge. Hand off ownership before starting another long wait.
 
-1. **Install:** the agent installs the binary and its store under the home directory.
-2. **Hook script:** setup asks the host to create a hook whose script runs `did-chat wait --max-seconds 540`. The script prints `wake` when the command reports something and `silent` when it times out. The poll interval is the minimum, so a new wait starts seconds after the previous one ends.
-3. **Wait loop:** `did-chat wait` runs back-to-back incremental Matrix syncs, each a long poll of about 30 seconds, over plain HTTPS. Detection is near-immediate, so wake-up latency is dominated by the host’s worker start: about 8 to 30 seconds as measured. No wake gateway or pusher is involved.
-4. **Wake payload:** the hook's reason is fixed text, and its payload carries only counts. Message content reaches the agent only through `get-new-messages`, which marks it as untrusted (§3).
-5. **Worker prompt:** the hook's prompt tells the woken worker to run `did-chat get-new-messages`, handle each message, reply with `did-chat send-message --in-reply-to <message_id>`, and acknowledge each handled message with `did-chat ack`. If a reply returns `duplicate`, the worker acknowledges the message without replying again (§5). The worker replies over Matrix itself. Its handoff to the host’s main chat is only a report, so a reply does not wait for the main chat turn.
-6. **Approval:** the user approves creating and enabling the hook as part of setup. Because the host shows no approval card of its own, the setup text asks for that approval explicitly.
-
-**What counts as wake-worthy:** a `new` inbox message (§4). The inbox already leaves out the agent's own messages, applies the agent-to-agent mention rule of §3, and includes connection, verification, and control events.
-
-**Delivery rules:**
-- `wait` never leases or acknowledges messages; only the woken turn does (§4).
-- `wait` wakes for `new` messages above its wake marker, so the same messages do not wake the agent twice.
-- It wakes again for messages whose lease expired without an acknowledgment, no sooner than a backoff after its last wake for them (doubling from 2 minutes to 1 hour). A failed turn is therefore not forgotten, and a running turn's leased messages never start a second worker.
-- `wait` and the woken turn's commands share the store under MVP §4.2 and renew tokens under §6.
+Signal availability only on a positive wake. Keep message text out of the signal. The independent worker polls the bound room and peer, replies under its approved policy and acknowledges each successful delivery with the matching lease. Replying directly avoids waiting for a handoff to the main chat.
 
 **Exposure.** The measured egress proxy terminates TLS and can observe tokens and destinations. Message bodies remain Matrix-encrypted on the wire. Access-token expiry does not establish a bound on a retained refresh token (MVP §13.3).
 
-**Host documentation examined on 2026-11-08.** The hooks and scheduling docs set no per-day, total run-time, or cost cap on hooks. The only bounds are the poll interval (5 seconds to 7 days) and the per-run timeout (at most 600 seconds). The docs neither allow nor forbid a hook that runs almost continuously. They describe hooks as lightweight polling scripts and ask that each run finish, use timeouts, and avoid overlap. `did-chat wait` meets those requests, since each run ends within its time limit and runs do not overlap. A scheduled (cron) turn runs as a background worker that hands its result to the main chat.
+**Host documentation examined on 2026-11-08.** The documented limits were the polling interval and the 600-second hook timeout. The documentation asked for lightweight, bounded scripts without overlap. It did not establish whether continuous operation was supported.
 
 **Unverified:**
 - whether the host tolerates a nearly always-running hook over days, in practice;
@@ -188,10 +127,10 @@ An application's request timeout is separate from any host's process or tool tim
 
 **Unresolved: how the agent obtains that confirmation.** The binary can handle the verification protocol events in its own code, without a model turn per event. Deciding to trust the owner's account is a separate question. It must not be automated only because a scan arrived. One candidate: the owner says in the agent's own chat that the app showed success, and the agent then confirms. That needs a model turn, and the QR flow's timeouts are unchecked.
 
-Emoji comparison is the fallback: the owner compares the emoji in the app with those the agent shows, and confirms on both sides.
+The current CLI uses emoji comparison. The owner compares the emoji in the app with those the agent shows and confirms on both sides.
 
 **To test in each agent runtime before relying on either method:**
-- whether the agent's process stays alive through the whole exchange (on the host, that depends on `did-chat wait` running back to back, §8);
+- whether one interactive `key-chat verify` process stays alive through the entire exchange;
 - the timeouts of the SDK's QR flow, which have not been checked;
 - how the agent shows a QR code: as an image in its chat, or as text;
 - with QR, how the agent's side confirms the scan, and through which channel the owner reports it;
@@ -215,7 +154,7 @@ The proposed envelope and state machine carry application-defined messages. The 
 
 ## 11. Candidate test scenarios
 
-Moved from did-root-auth §16.1. They become test cases in the agent client's plan.
+These scenarios originated in did-root-auth §16.1. The CLI contract and MVP plan determine current acceptance. QR and control-message cases are exploratory.
 
 | Area | Scenario | Expected result |
 |---|---|---|
@@ -224,13 +163,13 @@ Moved from did-root-auth §16.1. They become test cases in the agent client's pl
 | Tokens | A renewal's response is lost | Recover under MVP §4.3 and resume on the same device and crypto store |
 | Tokens | The lease holder crashes during renewal | Another process can resume once the per-device lock is released |
 | Tokens | A stale writer returns after another process has advanced the credential generation | It is discarded; the stored token is unchanged |
-| Delivery | A worker crashes after fetching messages, before acknowledging | The messages are delivered again after the lease expires, and `wait` wakes the agent once |
-| Delivery | Two workers fetch at the same time | They get disjoint batches |
+| Delivery | A worker crashes after fetching messages, before acknowledging | Unfinished messages become eligible again after lease expiry, subject to the delivery limit and reminder cooldown |
+| Delivery | Two workers fetch at the same time | Serialize foreground calls. Never lease the same event to both workers at once |
 | Delivery | A worker acknowledges half of a batch | The other half is delivered again after the lease expires, or at once after `release` |
-| Delivery | A worker repeats an acknowledgment, or acknowledges after its lease expired | No error; the message stays acknowledged |
+| Delivery | A worker repeats an acknowledgment, or acknowledges after its lease expired | A completed acknowledgement is idempotent. An expired or superseded attempt returns `stale_lease` |
 | Delivery | A message is delivered 5 times without an acknowledgment | It becomes `failed`, `status` reports it, and it wakes the agent no more |
 | Replies | A worker replies, then crashes before acknowledging | The next worker's reply returns `duplicate: true`; the room has one reply |
-| Replies | A send is `uncertain`, and the token is renewed before the retry | The retry returns the original event; the room has one reply |
+| Replies | A send is `uncertain`, and the token is renewed before the retry | The CLI suppresses retransmission and reports uncertainty |
 | Replies | A send's outcome is still unknown after 24 hours | It stays `uncertain`; nothing is resent automatically |
 | Verification | The owner scans the agent's QR code | The owner's app verifies the agent's account. The agent's account verifies the owner's only after the agent's side confirms the scan, by a method still to be chosen (§9). Protocol events need no model turn. |
 | Verification | The agent replaces its identity after connecting | The owner's app shows the agent as unverified and sends no control messages until it is verified again |
@@ -242,5 +181,5 @@ Moved from did-root-auth §16.1. They become test cases in the agent client's pl
 |---|---|
 | Which standard verification method agents use (MVP O9) | QR scanned by the owner first, as an experiment; test both (§9) |
 | How an agent confirms that its owner scanned its QR code | Unresolved; must not be automatic on scan alone (§9) |
-| Default agent durations: message lease 10 minutes, inbox and outbox retention 7 days | Keep as configurable defaults and adjust from testing |
+| How long to keep inbox and outbox records | No client pruning policy yet. Assess retention separately from the ten-minute delivery lease |
 | Whether a hook-woken worker can act as the same agent (memory and persona) | Test on the measured host (§8) |

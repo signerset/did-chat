@@ -36,6 +36,7 @@ mod consent;
 mod history;
 mod oauth;
 pub use history::{HistoryEntry, HistoryPage};
+pub use oauth::RefreshDeadline;
 mod rooms;
 pub use rooms::{RoomEncryption, RoomMember, RoomMembership, RoomSummary, validate_direct_members};
 mod setup;
@@ -67,6 +68,8 @@ pub enum Error {
     Profile,
     #[error("invalid session or identifier")]
     Invalid,
+    #[error("operation deadline reached")]
+    DeadlineReached,
     #[error("initial signup deadline expired")]
     SignupTimedOut,
     #[error("initial signup cancelled")]
@@ -140,6 +143,7 @@ impl Error {
             | Self::UnexpectedPage => Misconfigured,
             Self::Storage => LocalStorage,
             Self::ResetUnavailable
+            | Self::DeadlineReached
             | Self::SignupTimedOut
             | Self::SignupCancelled
             | Self::Matrix(_)
@@ -184,6 +188,7 @@ pub struct Login {
     http: reqwest::Client,
     directory: PathBuf,
     mas: oauth::Mas,
+    refresh_deadline: Option<RefreshDeadline>,
     upstream: String,
     settings: TrustSettings,
 }
@@ -308,6 +313,7 @@ impl Login {
             directory,
             upstream,
             mas,
+            refresh_deadline: None,
             settings,
         })
     }
@@ -399,6 +405,12 @@ impl Login {
         self.bind(&account)?;
         Chat::open(self, account, None).await
     }
+    /// Bound new renewals when a caller has a deadline. The caller may drain
+    /// an in-flight rotation while continuing to hold its device/store lock.
+    pub fn with_refresh_deadline(mut self, deadline: RefreshDeadline) -> Self {
+        self.refresh_deadline = Some(deadline);
+        self
+    }
     pub async fn resume(self, account: String) -> Result<Chat> {
         Chat::open(self, account, None).await
     }
@@ -456,7 +468,14 @@ impl Chat {
             return Err(Error::Invalid);
         }
         let settings = self.login.settings;
-        let client = Client::builder()
+        let mut builder = Client::builder();
+        if self.login.refresh_deadline.is_some() {
+            // Timed readers own their retry/backoff. Surface a lost connection
+            // so an earlier healthy probe cannot mask it at the deadline.
+            builder =
+                builder.request_config(matrix_sdk::config::RequestConfig::new().disable_retry());
+        }
+        let client = builder
             .homeserver_url(self.login.homeserver.as_str())
             .http_client(self.login.http.clone())
             .sqlite_store(self.login.directory.join("matrix"), None)

@@ -40,8 +40,10 @@ Require the Linux CLI workflow to pass for the reviewed revision. Stop on
 any failed or skipped required check. An alpha can be published for testing
 on the target host once these checks and the publisher and artifact checks
 below pass. These local checks use disposable data.
-The stack test needs Docker and runs real encrypted conversations, listener
-handoff, restart recovery and interactive verification.
+The stack test needs Docker. It exercises encrypted conversations, listener
+and timed-wait handoff, delayed keys, restart recovery and interactive
+verification. It also checks quiet expiry with a slow link or late foreground
+command and the saved credential after a renewal crosses the wait deadline.
 
 ```bash
 : "${VERSION:?Set the exact reviewed version}"
@@ -113,6 +115,7 @@ The temporary identity stays offline and is removed when the block exits.
   cd "$tmp"
   test "$("$chat" --version)" = "key-chat $VERSION"
   "$chat" listen --help
+  "$chat" --state-dir "$tmp/state" wait --help | grep -F -- --max-seconds
   "$chat" --state-dir "$tmp/state" init > first.json
   "$chat" --state-dir "$tmp/state" init > second.json
   cmp first.json second.json

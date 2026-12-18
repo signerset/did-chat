@@ -288,6 +288,15 @@ impl Store {
         tx.commit()?;
         Ok(if signal { count } else { 0 })
     }
+    pub fn wait_result(&mut self, room: &str, now: i64) -> Result<Value> {
+        let catchup_pending = self.catchup_cursor(room)?.is_some();
+        let backfill_pending = self.cursor(room)?.is_some();
+        let count = self.wake(room, now)?;
+        Ok(
+            json!({"wake":count>0, "count":count, "catchup_pending":catchup_pending,
+            "backfill_pending":backfill_pending}),
+        )
+    }
     pub fn counts(&self) -> Result<Value> {
         let (pending,failed,undecryptable):(i64,i64,i64)=self.0.query_row("SELECT coalesce(sum(ack=0 AND attempts<5 AND body IS NOT NULL),0),coalesce(sum(ack=0 AND attempts>=5),0),coalesce(sum(body IS NULL),0) FROM inbox",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         Ok(json!({"pending":pending,"failed":failed,"undecryptable":undecryptable}))
