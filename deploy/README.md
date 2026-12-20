@@ -180,7 +180,9 @@ Register the **public caller DID** in `$STATE/evaluation-caller.txt` with the de
 
 Preparation generates new staging database passwords, MAS encryption and signing keys, service secrets and the provider operator credential. Synapse and did-login initialize their own signing keys and did-login’s subject secret in fresh storage. Keep these credentials specific to this installation.
 
-The operator-owned `$STATE/private/render-policy.json` holds the backend subnet, trusted proxy CIDRs, all three ingress limits, federation members, retention window and purge interval. Review it before the first render and back it up with the private settings. Each value is a JSON string. Empty strings mean no trusted proxies, no federation members, or the Synapse default purge schedule, respectively. The [default policy](render-policy.default.json) lists all eight settings. For a new installation with manually prepared private settings, copy that file into the private directory as `render-policy.json` with mode 0600, then edit it.
+The operator-owned `$STATE/private/render-policy.json` holds the messaging service DID, backend subnet, trusted proxy CIDRs, all three ingress limits, federation members, retention window and purge interval. Review it before the first render and back it up with the private settings. Each value is a JSON string. Empty proxy and federation lists trust no proxies and allow no federation members. An empty purge interval uses the Synapse default schedule. For manually prepared private settings on a new installation, copy the [default policy](render-policy.default.json) into the private directory as `render-policy.json` with mode 0600, then edit it.
+
+For clients that register personal or sponsored signup permission, set `MESSAGING_SERVICE_DID` in that file to the exact **service DID** assigned to this provider in the decision service's registry. Use a lowercase domain such as `did:web:messaging.example.org` without a path or port. Ask the registry operator for the value. The `did:jwk` printed in step 3 identifies the caller key and can rotate independently. Leave the setting empty only when clients do not need service discovery. See [Messaging service discovery](#messaging-service-discovery) for existing installations.
 
 Edit the file for deliberate policy changes and re-render. The ordinary render command also accepts explicitly set policy environment variables, validates them and saves the changed values. Unsetting a variable in the shell preserves its saved value. The upgrade command below uses `--saved-policy` to reject conflicting shell values.
 
@@ -217,6 +219,27 @@ Check the public endpoints from a machine that can reach all four public names. 
 If the VM cannot connect back to its own public address, run `deploy/check-public` from another network with the bare server name as its argument. Expect an `OK` line for each URL and exit status zero. This checks certificate trust and hostnames on all four public names, Matrix discovery, the published RS256 key, MAS metadata and HTTP 404 on the three admin routes. Clients discover the provider at `org.oma3.chat.did_login` on `https://matrix.<server-name>`. The sign-in and message check follows in step 5.
 
 Initialization defaults to Compose project `did-chat`. For a different project, pass `--project-name NAME` and use the same `-p NAME` for Compose and the renewal hook. Public certificates use each image's built-in roots. For a private PKI, provide the shared root in PEM format at `private/mas/ca.pem` before rendering and configure the checking machine's trust store. For operator-managed TLS files, omit `--certbot` and the Certbot Compose override and place the full chain and key at `private/tls/cert.pem` and `private/tls/key.pem`.
+
+#### Messaging service discovery
+
+Both the bare server name and the Matrix host serve `/.well-known/matrix/client`. Under `org.oma3.chat.did_login`, clients read `service_did` and `base_url`, then verify the provider's OpenID issuer as specified in [§13.6](../docs/features/mvp/spec.md#136-discovery). No decision endpoint or caller key is published here. The public DID can be advertised while the provider still requires invitations. Publishing it does not switch admission or grant signup.
+
+**Existing installations.** A policy from before this field was introduced still works and omits the DID. After upgrading the deployment scripts, add `"MESSAGING_SERVICE_DID": "did:web:messaging.example.org"` to `$STATE/private/render-policy.json`, substituting the registered value. When the file is absent, follow the [first upgrade procedure](#upgrade-a-running-homeserver) before editing. Use [Session setup](#session-setup), then run this block for the walkthrough's Certbot and local-image profile. It reuses the installed settings and the running proxy's mounted directory.
+
+```sh
+(
+  set -eu
+  . "$STATE/bundle/compose.env"
+  export SERVER_NAME DID_LOGIN_IMAGE
+  deploy/render --saved-policy --certbot --local-images --private-settings "$PRIVATE_SETTINGS" --output "$OUTPUT" --source-dir "$SOURCE_DIR"
+)
+```
+
+**Verify fresh and upgraded installations.** From a checkout of this release, run the following with the bare server name and the exact service DID from the registry. Replace both examples. The check requires the same DID on both discovery URLs and verifies the provider's issuer. Keep the same DID when rotating caller keys.
+
+```sh
+deploy/check-public chat.example.org --service-did did:web:messaging.example.org
+```
 
 ### 5. Test sign-in, encrypted messaging and logout
 
@@ -383,7 +406,7 @@ For a deployment pinned to a tag or commit, fetch and check out the chosen relea
 
 **Prepare the release and render.** This block follows the walkthrough’s Certbot and local-image profile. The upgrade uses the saved member policy, including the existing backend subnet. No policy exports are needed. Restore separate Compose overrides such as `HTTPS_BIND` in the session used for `dc`.
 
-**First upgrade from an older installation.** Run the block against the existing render directory with the original TLS profile. If `render-policy.json` is absent, the renderer reads the subnet from `compose.env`, trusted proxies and rate limits from `proxy/nginx.conf`, and federation and retention settings from `synapse/synapse.json`. It saves the recovered policy only after it can reproduce the installed nginx configuration and Synapse policy. Missing, inconsistent or unrecognized settings stop the render before replacement.
+**First upgrade from an older installation.** Run the block against the existing render directory with the original TLS profile. If `render-policy.json` is absent, the renderer reads the subnet from `compose.env`, the advertised service DID if present from `proxy/client.json`, trusted proxies and rate limits from `proxy/nginx.conf`, and federation and retention settings from `synapse/synapse.json`. It saves the recovered policy only after it can reproduce the installed nginx configuration and Synapse policy. Missing, inconsistent or unrecognized settings stop the render before replacement.
 
 To recover, restore the original rendered files from backup or use the [default file](render-policy.default.json) as a list of fields and populate **every value** from the operator’s verified configuration. For the three ingress settings, pair each named nginx zone’s `rate` with its route’s `burst`, or use `off` for an unthrottled route. Synapse’s `federation_domain_whitelist`, `retention.default_policy.max_lifetime` and optional `retention.purge_jobs` describe the installed federation and retention policy. Install the reviewed file at `$STATE/private/render-policy.json` with mode 0600. A previous deployment’s settings must be established before using a new output directory.
 

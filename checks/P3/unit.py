@@ -65,10 +65,29 @@ with tempfile.TemporaryDirectory() as temp:
 
     def installed(directory):
         return [(directory / name).read_bytes() for name in ("proxy/nginx.conf", "synapse/synapse.json",
-                                                              "mas/mas.json", "compose.env")]
+                                                              "mas/mas.json", "compose.env", "proxy/client.json")]
 
+    # A pre-discovery policy stays usable. No implicit service identity, even
+    # when the operator has selected a homeserver and a provider.
+    old = defaults.copy()
+    del old["MESSAGING_SERVICE_DID"]
+    policy.write_text(json.dumps(old))
+    render(saved_only=True)
+    document = output / "proxy/client.json"
+    login = {"base_url": "https://op.chat.example.org", "mode": "oidc", "client_id": "mas"}
+    assert json.loads(document.read_text())["org.oma3.chat.did_login"] == login
+    service_did = "did:web:independent.example.org"
+    custom["MESSAGING_SERVICE_DID"] = service_did
     render(overrides=custom)
     before = installed(output)
+    advertised = {"m.homeserver": {"base_url": "https://matrix.chat.example.org"},
+                  "org.oma3.chat.did_login": {**login, "service_did": service_did}}
+    assert json.loads(document.read_text()) == advertised
+    for bad in (subject, "did:web:LOCAL.test", "did:web:localhost", "did:web:-invalid.test", "did:web:127.0.0.1",
+                "did:web:example.org%3A443", "did:web:example.org:path", "did:web:example.org/", service_did + "\n"):
+        render(overrides={"MESSAGING_SERVICE_DID": bad}, failure="MESSAGING_SERVICE_DID")
+    render(saved_only=True, overrides={"MESSAGING_SERVICE_DID": ""}, failure="conflict with --saved-policy")
+    assert installed(output) == before
     assert json.loads(policy.read_text()) == custom and (policy.stat().st_mode & 0o077) == 0
     nginx = before[0].decode()
     synapse = json.loads(before[1])
@@ -81,6 +100,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert installed(output) == before and json.loads(policy.read_text()) == custom
     render(destination=work / "next-release")
     assert installed(work / "next-release")[:3] == before[:3]
+    assert json.loads((work / "next-release/proxy/client.json").read_text()) == advertised
 
     # Simulate a legacy installation. A missing or unfamiliar artifact must never
     # seed the policy with defaults or overwrite the evidence needed to recover.
@@ -117,6 +137,9 @@ with tempfile.TemporaryDirectory() as temp:
     render(failure="expected exactly")
     assert installed(output) == after and policy.read_text() == "{}"
     policy.write_bytes(saved)
+    render(overrides={"MESSAGING_SERVICE_DID": ""})
+    assert json.loads(document.read_text())["org.oma3.chat.did_login"] == login
+    render(overrides={"MESSAGING_SERVICE_DID": service_did})
 
     url = "https://decision.example.org/access/v1/evaluation"
     for algorithm in ("ED25519", "EC"):
@@ -140,7 +163,10 @@ with tempfile.TemporaryDirectory() as temp:
         assert result.strip().endswith(expected)
         refused = subprocess.run(["deploy/operator", "invite", "--private-settings", private], capture_output=True)
         assert refused.returncode and not refused.stdout and b"without an invitation" in refused.stderr
+        if algorithm == "EC":
+            render(overrides={"MESSAGING_SERVICE_DID": service_did})
         render(saved_only=True)
+        assert json.loads(document.read_text()) == advertised
         compose = ["docker", "compose", "--env-file", output / "compose.env", "-f", "deploy/compose.yaml",
                    "config", "--format", "json"]
         services = json.loads(subprocess.check_output(compose, env=env))["services"]
@@ -156,4 +182,4 @@ with tempfile.TemporaryDirectory() as temp:
         (private / "evaluation").rename(private / "missing-evaluation")
         render(failure="installed evaluation settings missing")
 
-print("P3-13: persisted settings, legacy import, evaluation caller DIDs and provider-only mounts passed.")
+print("P3-13: service discovery, persisted settings, legacy import, evaluation caller DIDs and provider-only mounts passed.")

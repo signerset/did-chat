@@ -5,6 +5,7 @@ COPY --from=provider crates /src/did-root-auth/crates
 COPY Cargo.toml Cargo.lock ./
 COPY core ./core
 COPY ffi ./ffi
+COPY cli ./cli
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/did-chat/target,sharing=locked \
     CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -j 2 -p did-chat-core --example check-homeserver && \

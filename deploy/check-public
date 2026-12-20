@@ -5,9 +5,13 @@ from http.client import HTTPSConnection, HTTPException
 import json
 from urllib.parse import urlsplit
 
+from render_policy import is_service_did
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("server_name", help="bare Matrix server DNS name")
-site = parser.parse_args().server_name
+parser.add_argument("--service-did", help="require this exact registered did:web on both discovery URLs")
+args = parser.parse_args()
+site = args.server_name
 matrix = "https://matrix." + site
 mas = "https://mas." + site
 provider = "https://op." + site
@@ -21,25 +25,36 @@ def check(url, valid=None, *, expected=200, description, method="GET"):
         response = conn.getresponse()
         if response.status != expected:
             raise ValueError(f"expected HTTP {expected}, received {response.status}")
-        if valid and not valid(json.load(response)):
+        document = json.load(response) if valid else None
+        if valid and not valid(document):
             raise ValueError(description)
     except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError) as error:
         raise SystemExit(f"{url}: {error}") from None
     finally:
         conn.close()
     print(f"OK {url} ({description})")
+    return document
 
 
 def matrix_client(document):
     extension = document["org.oma3.chat.did_login"]
+    if "service_did" in extension and not is_service_did(extension["service_did"]):
+        raise ValueError("invalid service_did in provider discovery")
+    if args.service_did is not None and extension.get("service_did") != args.service_did:
+        raise ValueError("missing or unexpected service_did in provider discovery")
     return (document["m.homeserver"]["base_url"] == matrix and extension["base_url"] == provider
             and extension["mode"] == "oidc" and extension["client_id"] == "mas")
 
 
 check("https://" + site + "/.well-known/matrix/server",
       lambda d: d["m.server"] == f"matrix.{site}:443", description="Matrix delegation")
+service_ids = set()
 for origin in ("https://" + site, matrix):
-    check(origin + "/.well-known/matrix/client", matrix_client, description="homeserver and org.oma3.chat.did_login")
+    doc = check(origin + "/.well-known/matrix/client", matrix_client, description="homeserver and org.oma3.chat.did_login")
+    service_ids.add(doc["org.oma3.chat.did_login"].get("service_did"))
+if len(service_ids) != 1:
+    raise SystemExit("Matrix discovery URLs disagree on service_did")
+print("Messaging service DID:", service_ids.pop() or "not advertised")
 check(provider + "/.well-known/openid-configuration",
       lambda d: d["issuer"] == provider and d["jwks_uri"] == provider + "/jwks",
       description="did-login issuer and key URL")

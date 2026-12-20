@@ -10,7 +10,7 @@ import tempfile
 import re
 import subprocess
 
-from render_policy import FILENAME, read_policy, recover_policy, write_policy
+from render_policy import FILENAME, is_service_did, read_policy, recover_policy, write_policy
 from evaluation_settings import read_evaluation
 
 here = Path(__file__).resolve().parent
@@ -67,6 +67,9 @@ if legacy and changed:
 if args.saved_policy and changed:
     parser.error("shell overrides conflict with --saved-policy: " + ", ".join(changed))
 
+service_did = policy["MESSAGING_SERVICE_DID"]
+if service_did and not is_service_did(service_did):
+    parser.error("MESSAGING_SERVICE_DID must be did:web:<lowercase-domain> without a path or port")
 members = [domain(v.strip()) for v in policy["FEDERATION_MEMBERS"].split(",") if v.strip()]
 # MAS trusts exactly the nginx container, including after a Compose restart.
 try:
@@ -238,7 +241,12 @@ if "DID_LOGIN_LOGOUT_CA_FILE" in env:
 (output/"synapse/synapse.json").write_text(json.dumps(synapse))
 proxy = output/"proxy"
 (proxy/"server.json").write_text(json.dumps({"m.server":f"matrix.{site}:443"}))
-(proxy/"client.json").write_text(json.dumps({"m.homeserver":{"base_url":f"https://matrix.{site}"},namespace+".did_login":{"base_url":f"https://op.{site}","mode":"oidc","client_id":upstream["client_id"]}}))
+login = {"base_url": issuer, "mode": "oidc", "client_id": upstream["client_id"]}
+if service_did:
+    login["service_did"] = service_did
+(proxy/"client.json").write_text(json.dumps({
+    "m.homeserver": {"base_url": f"https://matrix.{site}"}, namespace+".did_login": login,
+}))
 (proxy/"nginx.conf").write_text(nginx)
 # nginx workers serve these two public documents after dropping privileges.
 proxy.chmod(0o755)

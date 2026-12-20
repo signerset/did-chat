@@ -1,6 +1,8 @@
 **
 !Cargo.toml
 !Cargo.lock
+!cli/Cargo.toml
+!cli/src/**
 !integration/
 !integration/**
 !core/

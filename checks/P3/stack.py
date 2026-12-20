@@ -22,6 +22,7 @@ with socket.socket() as sock:
     port = str(sock.getsockname()[1])
 env = dict(os.environ, DID_CHAT_STACK_INSTANCE=instance, SERVER_NAME=site, DISCOVERY_NAMESPACE="org.oma3.chat",
            FEDERATION_MEMBERS="", HTTPS_BIND="127.0.0.1:" + port)
+env.pop("MESSAGING_SERVICE_DID", None)
 def run(args, **kwargs):
     return subprocess.run(args, env=env, check=True, **kwargs)
 def query(sql):
@@ -87,9 +88,20 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
         ca.chmod(0o444)
         network = ["--network", "didchat-"+instance+"_backend"]
         ca_mount = ["-v", f"{ca}:/etc/ssl/certs/ca-certificates.crt:ro"]
-        run(["docker", "run", "--rm", *network, *ca_mount, "-e", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
-             "-v", f"{root}/deploy/check-public:/check-public:ro", "--entrypoint", "python",
-             public_config["synapse"]["image"], "/check-public", site])
+        public_check = ["docker", "run", "--rm", *network, *ca_mount, "-e", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+                        "-v", f"{root}/deploy/check-public:/check-public:ro",
+                        "-v", f"{root}/deploy/render_policy.py:/render_policy.py:ro", "--entrypoint", "python",
+                        public_config["synapse"]["image"], "/check-public", site]
+        run(public_check)
+        # Publish the registered identity while invitations still work. Neither
+        # the homeserver name nor the issuer determines this value.
+        service_did = "did:web:independent.example.org"
+        expected = [*public_check, "--service-did", service_did]
+        missing = subprocess.run(expected, env=env, capture_output=True)
+        assert missing.returncode and b"missing or unexpected service_did" in missing.stderr
+        subprocess.run(render, env={**env, "MESSAGING_SERVICE_DID": service_did}, check=True)
+        run([*render, "--saved-policy"])
+        run(expected)
 
         run(["cargo","test","--no-run","--locked","-p","did-chat-core","--test","matrix"])
         client_image = "didchat-check:"+instance
@@ -154,6 +166,7 @@ with tempfile.TemporaryDirectory(dir=root/".local") as folder:
             log_contains_message_body=b"disposable retention measurement" in logs)),flush=True)
         run(["python3", "checks/P3/ingress.py", "didchat-"+instance, site, private, output, source])
         verify_evaluation(run, compose, render, env, "didchat-"+instance+"_backend", work, private, public_config["synapse"]["image"])
+        run(expected)
         # Exercise the Certbot layout, including symlink replacement on renewal.
         certroot = work/"letsencrypt"
         live = certroot/"live"/site

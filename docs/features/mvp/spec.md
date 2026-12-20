@@ -463,12 +463,21 @@ The core reads the D6 discovery setting from the trusted homeserver’s standard
   "org.oma3.chat.did_login": {
     "base_url": "https://login.example.org",
     "mode": "oidc",
-    "client_id": "<MAS's client ID at did-login>"
+    "client_id": "<MAS's client ID at did-login>",
+    "service_did": "did:web:messaging.example.org"
   }
 }
 ```
 
 `mode` must be `oidc`; `client_id` is MAS’s registration at did-login. The static public native client at MAS is `01J00000000000000000000003` with HTTPS fragment callback `<MAS issuer origin>/native/callback`. The `audience` a client signs, and the rule that no link or remote server replaces a homeserver the user already trusts, are in did-root-auth §7.10. With §13.1, the client also signs an authorization request only when MAS's redirect lands on the authorization endpoint named in this did-login's discovery document, and the response names that did-login as `issuer` and this `client_id` (SIWK §3.6.1, did-root-auth §9).
+
+#### Signup authorization discovery
+
+An application that registers personal or sponsored signup permission starts with its own trusted HTTPS homeserver URL. A deployment that supports this registration publishes `service_did` in the same `org.oma3.chat.did_login` object. The operator supplies the exact stable service identifier registered with the decision service, in the form `did:web:<lowercase-domain>` without a path or port. Never construct it from a hostname, the issuer, a caller key or a user's DID. Key rotation preserves the service identifier.
+
+Read the provider's `/.well-known/openid-configuration` at the HTTPS origin of `base_url`. Require the returned `issuer` to equal that origin exactly. Use authenticated HTTPS without redirects for both discovery requests. Bind signup permission to this service DID and issuer for the selected messaging key. If either value is missing, invalid or changes after confirmation, stop registration. Preserve existing accounts and saved permissions. The decision service independently checks the registered service and issuer and authenticates the provider when evaluating signup.
+
+Discovery is public and grants no authority. Omit `service_did` when unconfigured. Its presence does not select an admission mode. Its absence does not prevent sign-in, invitation-based signup or existing clients from using the other fields. The SDK takes the trusted homeserver from its caller and carries no deployment-specific URL or service DID.
 
 ### 13.7 Synapse and MAS configuration
 
