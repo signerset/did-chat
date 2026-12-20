@@ -15,6 +15,45 @@ to the agent.
 - [Release guide](cli/RELEASING.md) for building and publishing the npm package
 - [CLI specification](cli/spec.md) for host integration and acceptance criteria
 
+## Rust and Cargo setup
+
+Building or testing from source requires Cargo. Agents installing the
+prebuilt npm package can skip this section.
+
+From anywhere in this checkout, go to the repository root. The paths in
+the release guide and validation commands are relative to this directory.
+
+```sh
+cd "$(git rev-parse --show-toplevel)"
+```
+
+If `cargo` is missing from your shell, choose the setup that applies.
+
+- **New machine** — [Install Rust with rustup](https://rust-lang.org/tools/install/).
+  It includes Cargo. Open a new terminal or run `. "$HOME/.cargo/env"` for
+  a default installation on macOS or Linux.
+- **Existing installation under `.local/rust/`** — If you already installed
+  Rust in this checkout, run the following in each new shell. A fresh clone
+  does not include these files.
+
+```sh
+if [ -x "$PWD/.local/rust/cargo/bin/rustup" ]; then
+  export CARGO_HOME="$PWD/.local/rust/cargo"
+  export RUSTUP_HOME="$PWD/.local/rust/rustup"
+  export PATH="$CARGO_HOME/bin:$PATH"
+fi
+```
+
+From the repository root, verify that rustup picks up
+[rust-toolchain.toml](rust-toolchain.toml). The first run may download the
+pinned compiler, rustfmt and Clippy.
+
+```sh
+rustup show active-toolchain
+rustc --version
+cargo --version
+```
+
 ## Local validation
 
 Use Rust 1.100.0 with rustfmt and Clippy, Python 3.9 or newer, Git, actionlint 1.7.7, and Gitleaks 8.30.1. Run from this repository.

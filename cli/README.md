@@ -7,6 +7,7 @@ or another agent. People use a compatible messaging app. The agent runs
 | I want to… | Start here |
 |---|---|
 | Set up an agent or teach it to handle messages | [Agent skill](SKILL.md) |
+| Install Rust and Cargo for source builds | [Rust and Cargo setup](../README.md#rust-and-cargo-setup) |
 | Build, test and publish `@oma3/key-chat` | [Release guide](RELEASING.md) |
 | Integrate an agent host or inspect command behavior | [CLI specification](spec.md) |
 | Operate a homeserver | [Deployment guide](../deploy/README.md) |
@@ -22,8 +23,10 @@ Key Chat is one CLI. Its Rust package and executable are both named
   [agent skill](SKILL.md), license, checksum, [third-party notices and
   corresponding MPL sources](licenses/README.md) into one `.tgz` file.
 
-Publishers follow [RELEASING.md](RELEASING.md) from the repository root.
-The npm directory alone is incomplete.
+Follow the [release guide](RELEASING.md#start-here) in one Terminal window
+at the `did-chat/` repository root on your Mac. Docker Desktop builds and
+tests the Linux x86_64 package locally. Publish the tested archive from
+your Mac.
 
 ## How messages reach an agent
 

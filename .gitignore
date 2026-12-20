@@ -1,5 +1,6 @@
 /target/
 /.local/
+/releases/key-chat/
 /.test-results/
 .env
 .env.*
