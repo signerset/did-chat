@@ -976,27 +976,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "did-chat-cli"
-version = "0.1.0-alpha.1"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "clap",
- "did-chat-core",
- "did-login-client",
- "did-sig",
- "ed25519-dalek 2.2.0",
- "rand 0.8.8",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "did-chat-core"
 version = "0.1.0"
 dependencies = [
@@ -2090,6 +2069,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7dd3e281add16813cf673bf74a32249b0aa0d1c8117519a17b3ada5e8552b3c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "key-chat"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "clap",
+ "did-chat-core",
+ "did-login-client",
+ "did-sig",
+ "ed25519-dalek 2.2.0",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

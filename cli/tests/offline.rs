@@ -1,5 +1,22 @@
 use serde_json::Value;
 use std::{fs, process::Command};
+
+#[test]
+fn cargo_command_and_npm_package_share_one_release() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let manifest: Value = serde_json::from_str(include_str!("../npm/package.json")).unwrap();
+    assert_eq!(manifest["name"], format!("@oma3/{name}"));
+    assert_eq!(manifest["version"], version);
+    assert_eq!(manifest["bin"], serde_json::json!({ (name): "run.cjs" }));
+    let output = Command::new(env!("CARGO_BIN_EXE_key-chat"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, format!("{name} {version}\n").as_bytes());
+}
+
 fn cli(dir: &std::path::Path, command: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_key-chat"))
         .args(["--state-dir", dir.to_str().unwrap(), command])

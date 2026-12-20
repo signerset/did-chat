@@ -12,7 +12,10 @@
     "SHA256SUMS",
     "README.md",
     "SKILL.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.txt",
+    "RUST-COPYRIGHT.html",
+    "MPL-SOURCES/*.crate"
   ],
   "os": [
     "linux"

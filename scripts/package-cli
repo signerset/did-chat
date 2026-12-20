@@ -2,6 +2,7 @@
 """Build a Linux x86_64 npm tarball and direct binary; never publish automatically."""
 import hashlib, json, os, platform, shutil, subprocess
 from pathlib import Path
+import cli_licenses
 ROOT = Path(__file__).resolve().parents[1]
 def clean_revision(path):
     if subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],cwd=path,text=True).strip():
@@ -19,15 +20,19 @@ if out.is_symlink():
     raise SystemExit('Refusing symlink release directory')
 if out.exists(): shutil.rmtree(out)
 out.mkdir(parents=True)
-subprocess.run(['cargo','build','--locked','--release','--no-default-features','-p','did-chat-cli'],cwd=ROOT,check=True)
+subprocess.run(['cargo','build','--locked','--release','--no-default-features','-p','key-chat'],cwd=ROOT,check=True)
 target = Path(os.environ.get('CARGO_TARGET_DIR',str(ROOT/'target')))
 if not target.is_absolute(): target=ROOT/target
 binary=target/'release/key-chat'
 subprocess.run([str(binary),'--help'],check=True)
-package=out/'package';shutil.copytree(ROOT/'npm/cli',package)
+package=out/'package';shutil.copytree(ROOT/'cli/npm',package)
 shutil.copy2(ROOT/'cli/SKILL.md',package/'SKILL.md')
-shutil.copy2(ROOT/'LICENSE',package/'LICENSE')
-shutil.copy2(ROOT/'LICENSE',out/'LICENSE')
+materials = cli_licenses.generate()
+for relative, data in materials.items():
+    for destination in (out, package):
+        path = destination / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
 (package/'bin').mkdir(exist_ok=True)
 shutil.copy2(binary,package/'bin/key-chat')
 digest=hashlib.sha256(binary.read_bytes()).hexdigest()
@@ -38,6 +43,7 @@ if len(packed) != 1:
 tarball=packed[0]['filename']
 if Path(tarball).name != tarball or not tarball.endswith('.tgz') or not (out/tarball).is_file():
     raise SystemExit('Invalid npm tarball result')
+cli_licenses.verify_tarball(out/tarball, materials)
 shutil.copy2(binary,out/'key-chat-linux-x86_64')
 (out/'SHA256SUMS').write_text(digest+'  key-chat-linux-x86_64\n')
 if clean_revision(ROOT) != source_revision or clean_revision(provider_path) != provider_revision:

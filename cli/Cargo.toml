@@ -1,13 +1,9 @@
 [package]
 license.workspace = true
-name = "did-chat-cli"
+name = "key-chat"
 version = "0.1.0-alpha.1"
 edition.workspace = true
 publish = false
-
-[[bin]]
-name = "key-chat"
-path = "src/main.rs"
 
 [features]
 # Disposable local-stack acceptance only; never enable for distribution.

@@ -18,7 +18,6 @@ use store::Store;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[derive(Parser)]
 #[command(
-    name = "key-chat",
     version,
     about = "Generic Matrix messaging with SIWK sign-in. JSON output; persistent private state required."
 )]

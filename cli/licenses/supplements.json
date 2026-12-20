@@ -1,0 +1,86 @@
+{
+  "decancer-3.3.3": [
+    "decancer-MIT.txt",
+    "86c57aaf0048ca07577de9a79e488909b5001ad6"
+  ],
+  "eyeball-0.8.8": [
+    "MPL-2.0.txt",
+    "01594bb93fc7029b1ba0a2097080cfebf9ad1655"
+  ],
+  "eyeball-im-0.9.1": [
+    "MPL-2.0.txt",
+    "a821688be67c7573a19b6b145ff8678fece4d41b"
+  ],
+  "matrix-pickle-0.2.3": [
+    "LICENSE",
+    "3eb007eae1ca87e3a3683c99a58fd19289abae52"
+  ],
+  "matrix-pickle-derive-0.2.3": [
+    "LICENSE",
+    "3eb007eae1ca87e3a3683c99a58fd19289abae52"
+  ],
+  "matrix-sdk-0.19.1": [
+    "LICENSE",
+    "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  ],
+  "matrix-sdk-base-0.19.1": [
+    "LICENSE",
+    "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  ],
+  "matrix-sdk-common-0.19.1": [
+    "LICENSE",
+    "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  ],
+  "matrix-sdk-crypto-0.19.1": [
+    "LICENSE",
+    "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  ],
+  "matrix-sdk-qrcode-0.19.1": [
+    "LICENSE",
+    "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  ],
+  "matrix-sdk-sqlite-0.19.1": [
+    "LICENSE",
+    "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  ],
+  "matrix-sdk-store-encryption-0.19.1": [
+    "LICENSE",
+    "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  ],
+  "oauth2-reqwest-0.1.0-alpha.3": [
+    "oauth2-reqwest-MIT.txt",
+    "72ce74401c26eb4dc85dcbfde587bbcfc149e3ae"
+  ],
+  "readlock-0.1.11": [
+    "MPL-2.0.txt",
+    "4c54a425444b826a7c8b687a53cad547a1b5f20b"
+  ],
+  "readlock-tokio-0.1.6": [
+    "MPL-2.0.txt",
+    "4c54a425444b826a7c8b687a53cad547a1b5f20b"
+  ],
+  "ruma-0.17.2": [
+    "ruma-MIT.txt",
+    "c0ac30f8c77e1c32607f30f69646aea7a5ac38cc"
+  ],
+  "ruma-client-api-0.25.2": [
+    "ruma-MIT.txt",
+    "fb0ba101d888733fd32fed8910089cf12e20f776"
+  ],
+  "ruma-common-0.20.2": [
+    "ruma-MIT.txt",
+    "68994653d859bd587de4be5be32861ec63ef5335"
+  ],
+  "ruma-events-0.35.2": [
+    "ruma-MIT.txt",
+    "7d271623c780faeb8e96e49592fb4a220c3ba204"
+  ],
+  "ruma-identifiers-validation-0.14.1": [
+    "ruma-MIT.txt",
+    "dfbd1f78b4b6f119684d185ca50bf2f4cdf35e4f"
+  ],
+  "ruma-macros-0.20.2": [
+    "ruma-MIT.txt",
+    "ed6a136be9bac12d141af0f0085f16b073a42929"
+  ]
+}

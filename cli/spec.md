@@ -228,7 +228,12 @@ End-to-end Matrix encryption does not remove this local-storage limitation.
 
 ## 8. Distribution and versioning
 
-Source is in this repository. `scripts/package-cli` builds a Linux x86_64 candidate
+The Cargo package and executable are both named `key-chat`. The npm package
+`@oma3/key-chat` exposes that command. Keep the names and release versions
+in [Cargo.toml](Cargo.toml) and [npm/package.json](npm/package.json) in sync.
+The npm packaging inputs live in [npm/](npm/).
+
+`scripts/package-cli` builds a Linux x86_64 candidate
 binary, checksum/provenance metadata and npm tarball. It MUST reject dirty source/provider trees and provider pin mismatches, and recheck
 cleanliness/revisions after the build before writing provenance. It copies
 `cli/SKILL.md` into the package root and never publishes. npm wraps
@@ -240,6 +245,14 @@ C-25: Hosted setup instructions MUST reference a qualified exact release, never
 `latest` or an invented package/version. Confirm OMA3 publisher access for
 `@oma3/key-chat` and distribution rights under Apache-2.0. SHA-256 integrity
 alone MUST NOT be described as an authenticated publisher signature.
+
+For every distribution, including an alpha, ship the Apache-2.0 license,
+`THIRD_PARTY_NOTICES.txt`, `RUST-COPYRIGHT.html` and the complete corresponding
+sources for covered MPL components under `MPL-SOURCES/`. Preserve these files
+alongside a standalone binary. Generate notices from the locked Linux CLI
+dependencies and [reviewed license inputs](licenses/README.md). Stop on
+unreviewed dependencies, missing licenses, changed source archives, or a
+packaged file set or license material that differs from the build.
 
 The current pre-release CLI interface is not declared stable. Breaking command or
 store changes require explicit version/migration documentation; no automatic store
@@ -255,8 +268,8 @@ init/status and no implicit login identity creation. Run:
 
 ```
 cargo fmt --all -- --check
-cargo test --locked -p did-chat-cli
-cargo clippy --locked -p did-chat-cli --all-targets -- -D warnings
+cargo test --locked -p key-chat
+cargo clippy --locked -p key-chat --all-targets -- -D warnings
 ```
 
 Linux CI additionally builds the package and smoke-tests a local npm tarball install.

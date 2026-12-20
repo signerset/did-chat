@@ -24,11 +24,13 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.DID_ROOT_AUTH_READ_TOKEN || github.token }}
       - name: Test CLI persistence and binary commands
-        run: cargo test --locked -p did-chat-cli
+        run: cargo test --locked -p key-chat
       - name: Test clean-source provenance guards
         run: python3 scripts/test_package_cli.py
       - name: Build direct binary and npm tarball
         run: python3 scripts/package-cli
+      - name: Verify the packed notices and exact MPL archives against locked sources
+        run: python3 scripts/cli_licenses.py --verify ".local/cli-release/$(cat .local/cli-release/npm-tarball.txt)"
       - name: Install tarball offline and check identity continuity
         shell: bash
         run: |
@@ -38,6 +40,9 @@ jobs:
           tarball=$(cat .local/cli-release/npm-tarball.txt)
           npm install --offline --ignore-scripts --prefix "$prefix" ".local/cli-release/$tarball"
           cmp cli/SKILL.md "$prefix/node_modules/@oma3/key-chat/SKILL.md"
+          for file in LICENSE THIRD_PARTY_NOTICES.txt RUST-COPYRIGHT.html MPL-SOURCES; do
+            diff -r ".local/cli-release/$file" "$prefix/node_modules/@oma3/key-chat/$file"
+          done
           "$prefix/node_modules/.bin/key-chat" listen --help
           "$prefix/node_modules/.bin/key-chat" --state-dir "$state" init > "$prefix/first.json"
           "$prefix/node_modules/.bin/key-chat" --state-dir "$state" init > "$prefix/second.json"

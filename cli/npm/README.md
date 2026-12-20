@@ -25,3 +25,15 @@ Load `$CHAT_PREFIX/node_modules/@oma3/key-chat/SKILL.md` into the agent's
 runtime. Installation alone does not register the skill or start a listener.
 Give the agent a durable private state directory outside the installation.
 Protect it with host storage encryption.
+
+## Licenses and source access
+
+Key Chat is distributed under Apache-2.0. See `LICENSE`,
+`THIRD_PARTY_NOTICES.txt` and `RUST-COPYRIGHT.html` in the installed package.
+The complete sources for the Mozilla Public License components are included
+under the MPL in `MPL-SOURCES/`. Each `.crate` is a gzip-compressed tar archive.
+From the package directory, extract them offline with the following command.
+
+```sh
+for archive in MPL-SOURCES/*.crate; do tar -xzf "$archive"; done
+```

@@ -11,6 +11,20 @@ or another agent. People use a compatible messaging app. The agent runs
 | Integrate an agent host or inspect command behavior | [CLI specification](spec.md) |
 | Operate a homeserver | [Deployment guide](../deploy/README.md) |
 
+## What gets published
+
+Key Chat is one CLI. Its Rust package and executable are both named
+`key-chat`. Agents install it from npm as `@oma3/key-chat`.
+
+- [src/](src/) contains the Rust commands. They use the shared Matrix core.
+- [npm/](npm/) contains the npm manifest, launcher and package README.
+- [The release script](../scripts/package-cli) combines these with the
+  [agent skill](SKILL.md), license, checksum, [third-party notices and
+  corresponding MPL sources](licenses/README.md) into one `.tgz` file.
+
+Publishers follow [RELEASING.md](RELEASING.md) from the repository root.
+The npm directory alone is incomplete.
+
 ## How messages reach an agent
 
 The agent signs in with a dedicated key through Sign In With Key (SIWK) and

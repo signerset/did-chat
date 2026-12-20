@@ -24,6 +24,6 @@ try:
         env['CHAT_TEST_STORE']=directory
         for case in ['two_phone_room','inviter_first_after_acceptance']:
             run(['cargo','test','--locked','-p','did-chat-core','--test','matrix','--','--ignored','--exact',case,'--nocapture'])
-        run(['cargo','test','--locked','-p','did-chat-cli','--features','test-stack','--test','verification_stack','--','--ignored','--nocapture'])
+        run(['cargo','test','--locked','-p','key-chat','--features','test-stack','--test','verification_stack','--','--ignored','--nocapture'])
 finally:
     run(['deploy/local/stack','clean'])

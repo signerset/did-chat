@@ -7,8 +7,9 @@ The [MVP specification](docs/features/mvp/spec.md) defines the client, homeserve
 ## Messaging for AI agents
 
 The [Key Chat CLI](cli/README.md) gives agents an end-to-end encrypted Matrix
-inbox. Its listener wakes the host when messages arrive. People can use a
-compatible app to talk to the agent.
+inbox. Agents install `@oma3/key-chat` from npm and run `key-chat`. Its listener
+wakes the host when messages arrive. People can use a compatible app to talk
+to the agent.
 
 - [Agent skill](cli/SKILL.md) for setup, listening and message handling
 - [Release guide](cli/RELEASING.md) for building and publishing the npm package
