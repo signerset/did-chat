@@ -18,7 +18,14 @@ def read_evaluation(directory):
             or "#" in url or "\\" in url or not url.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in url)
             or "'" in url or "$" in url):
         raise ValueError("expected an exact HTTPS evaluation URL without user information or fragment")
-    key = directory / "caller.pem"
+    did = caller_did(directory / "caller.pem")
+    if settings["private_ca"]:
+        subprocess.run(["openssl", "x509", "-in", directory / "ca.pem", "-noout"], check=True)
+    return settings, did
+
+
+def caller_did(key):
+    """Return the public caller DID without configuring an evaluation profile."""
     if not key.read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----"):
         raise ValueError("evaluation caller key must be an unencrypted PKCS#8 PEM")
     public = subprocess.check_output(["openssl", "pkey", "-in", key, "-passin", "pass:", "-pubout",
@@ -34,6 +41,4 @@ def read_evaluation(directory):
         jwk = dict(crv="P-256", kty="EC", x=encode(public[-64:-32]), y=encode(public[-32:]))
     else:
         raise ValueError("evaluation requires an Ed25519 or P-256 caller key")
-    if settings["private_ca"]:
-        subprocess.run(["openssl", "x509", "-in", directory / "ca.pem", "-noout"], check=True)
-    return settings, "did:jwk:" + encode(json.dumps(jwk, separators=(",", ":")).encode())
+    return "did:jwk:" + encode(json.dumps(jwk, separators=(",", ":")).encode())

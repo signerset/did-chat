@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from render_policy import DEFAULT_FILE, FILENAME
-from evaluation_settings import read_evaluation
+from evaluation_settings import caller_did, read_evaluation
 from service_settings import registration, services
 
 
@@ -66,8 +66,11 @@ policy = prepare.add_mutually_exclusive_group(required=True)
 policy.add_argument("--trusted-issuers", type=Path, help="public issuer configuration for staging or tests")
 policy.add_argument("--test-accounts", type=int, help="create an operator-only staging issuer with this account limit")
 policy.add_argument("--evaluation-url", help="exact HTTPS signup decision endpoint (required for production)")
-evaluation = commands.add_parser("configure-evaluation", help="prepare an existing bundle for decision-based signup")
+caller = commands.add_parser("caller-did", help="print a caller key's public DID without changing admission")
+caller.add_argument("--caller-key", required=True, type=Path, help="dedicated PKCS#8 Ed25519 or P-256 private key")
+evaluation = commands.add_parser("configure-evaluation", help="install decision settings and stop issuing invitations")
 evaluation.add_argument("--evaluation-url", required=True)
+evaluation.add_argument("--expected-caller-did", help="refuse to install a key different from the registered public DID")
 for cmd in (prepare, evaluation):
     cmd.add_argument("--caller-key", type=Path, help="dedicated PKCS#8 Ed25519 or P-256 private key")
     cmd.add_argument("--evaluation-ca", type=Path, help="additional PEM root for a private decision endpoint")
@@ -80,6 +83,13 @@ invite.add_argument("--subject", type=signup_did, metavar="DID",
 for cmd in (prepare, evaluation, invite, init):
     cmd.add_argument("--private-settings", required=True, type=Path)
 args = parser.parse_args()
+if args.command == "caller-did":
+    try:
+        print(caller_did(args.caller_key))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.error(f"invalid caller key: {error}")
+    parser.exit()
+
 private = args.private_settings.resolve()
 os.umask(0o077)
 
@@ -100,6 +110,9 @@ def stage_evaluation(root):
             _, did = read_evaluation(stage)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             parser.error(f"invalid evaluation settings: {error}")
+        if (args.command == "configure-evaluation" and args.expected_caller_did is not None
+                and args.expected_caller_did != did):
+            parser.error("caller key does not match --expected-caller-did")
         # Only these individual files are mounted. The host parent stays 0700.
         for pem in stage.glob("*.pem"):
             pem.chmod(0o444)

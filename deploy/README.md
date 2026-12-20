@@ -10,7 +10,7 @@ Back up the three PostgreSQL databases, provider-private volume (subject generat
 
 The [secrets inventory and rotation procedures](secrets.md) cover the homeserver, provider, decision service and app-operated push gateway.
 
-Fresh staging uses the production signup flow. From the first request, did-login consults the operator’s AuthZEN decision service for every new account. The [issuer-invitation test](#optional-issuer-mode-test) is a separate fixture. Existing installations have their own [upgrade procedure](#upgrade-a-running-homeserver) and [one-way admission switch](#switch-to-decision-based-signup).
+Fresh staging uses the production signup flow. From the first request, did-login consults the operator’s AuthZEN decision service for every new account. The [issuer-invitation test](#optional-issuer-mode-test) is a separate fixture. Existing installations can [prepare and register the caller while invitations still work](#register-the-caller-before-switching) ahead of the [upgrade](#upgrade-a-running-homeserver) and [one-way admission switch](#switch-to-decision-based-signup).
 
 ## Start a staging homeserver on Debian
 
@@ -459,6 +459,37 @@ dc exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 \
 
 Use an existing enrollment to verify sign-in returns the same full Matrix user ID with its device store intact. With issuer admission, run the [external workstation test](#from-another-network) for encrypted delivery and logout. With evaluation, run the [AuthZEN onboarding checks](#verify-authzen-onboarding) with the registered staging decision service. At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
 
+## Register the caller before switching
+
+Use this procedure for an existing invitation installation. A [fresh installation](#3-prepare-credentials-once-then-render) already prints the caller DID during preparation. The caller key authenticates did-login to the decision service. It is separate from the service's stable `did:web`, the invitation issuer key and each applicant's key.
+
+**1. Get the public caller DID.** On the protected VM, run [Session setup](#session-setup) with a checkout that includes `deploy/operator caller-did`. The block below creates a dedicated Ed25519 key once. It reuses an existing `pending-evaluation/caller.pem` and prints only the public `did:jwk:…`. It leaves invitations and running services unchanged.
+
+```sh
+(
+  set -eu
+  umask 077
+  deploy/operator caller-did --help >/dev/null
+  private="$STATE/private"
+  if [ ! -f "$private/provider/trusted-issuers.json" ] || [ -e "$private/evaluation" ]; then
+    echo 'Expected an existing invitation installation. Check the state directory.' >&2
+    exit 1
+  fi
+  pending="$private/pending-evaluation"
+  if [ ! -e "$pending" ]; then
+    mkdir "$pending"
+    openssl genpkey -algorithm ED25519 -out "$pending/caller.pem"
+  fi
+  deploy/operator caller-did --caller-key "$pending/caller.pem"
+)
+```
+
+If you already keep a dedicated unencrypted PKCS#8 Ed25519 or P-256 key elsewhere, skip the block and run `deploy/operator caller-did --caller-key /secure/operator/caller.pem` with its actual path. Use that same path at the switch. If a saved key is missing or unreadable, check the path and protected backup before proceeding.
+
+**2. Register the public DID.** Give the decision-service operator the printed DID, action `signup`, resource type `siwk-provider` and the provider's exact issuer URL (`https://op.<server-name>` in this deployment). Confirm the exact HTTPS evaluation endpoint and that the operator has registered this DID for that issuer. Keep the private key on the VM and include it in the protected backup. For clients that register signup permission, also confirm the [messaging service DID](#messaging-service-discovery).
+
+**Stop here to keep issuing invitations.** Registration gives the provider permission to ask for decisions. The [switch](#switch-to-decision-based-signup) is a separate operation.
+
 ## Switch to decision-based signup
 
 **Before switching, confirm which clients can create a new account.** On an isolated evaluation deployment, exercise every app and agent type you intend to admit with a new test DID and its intended policy. Each client must be able to sign a signup with `admission` omitted, and the decision service must recognize and approve its DID. Include a denied DID. A client that always sends an invitation receives HTTP 403 `admission_invalid`, even with an unexpired invitation. If a required client can only use invitations, keep the installation on staging until its evaluation flow works.
@@ -467,15 +498,25 @@ Use an existing enrollment to verify sign-in returns the same full Matrix user I
 
 For an existing installation, complete the [upgrade](#upgrade-a-running-homeserver), including the provider role budget, using this release’s `deploy/did-root-auth.rev`. Keep the server name, project, volumes and roles. Record an existing test account’s Matrix user and device ID and verify its sign-in before cutover.
 
-Obtain the exact HTTPS decision endpoint. On the protected VM, prepare a dedicated unencrypted PKCS#8 Ed25519 or P-256 caller key. For example, generate a new key in an empty operator-only directory with `(umask 077; openssl genpkey -algorithm ED25519 -out caller.pem)`. Run [Session setup](#session-setup). For an **existing** installation, stage the new settings using the actual file and endpoint:
+**The next command stops new invitations.** Complete [caller registration](#register-the-caller-before-switching) first. Run [Session setup](#session-setup) on the protected VM. Use the same key file and enter the public DID confirmed by the decision-service operator. The command checks the copied key against that DID before installing any settings. A mismatch leaves invitations enabled.
 
 ```sh
-deploy/operator configure-evaluation --private-settings "$STATE/private" \
-  --evaluation-url https://decision.example.org/access/v1/evaluation \
-  --caller-key /secure/operator/caller.pem
+(
+  set -eu
+  key="$STATE/private/pending-evaluation/caller.pem"
+  printf 'Registered public caller DID (did:jwk:…): '
+  IFS= read -r registered
+  printf 'Exact AuthZEN evaluation URL: '
+  IFS= read -r url
+  printf 'Decision-service CA file (press Return for public TLS): '
+  IFS= read -r ca
+  set -- --evaluation-url "$url" --caller-key "$key" --expected-caller-did "$registered"
+  if [ -n "$ca" ]; then set -- "$@" --evaluation-ca "$ca"; fi
+  deploy/operator configure-evaluation --private-settings "$STATE/private" "$@"
+)
 ```
 
-For a private decision-service CA add `--evaluation-ca /secure/operator/decision-root.pem`. The command saves the settings in `$STATE/private/evaluation/` and prints the public caller DID. Register it for the exact issuer, endpoint and signup action as in step 3. The invitation helper stops issuing at this point. Back up the settings and key before applying the switch.
+On success, the invitation helper stops issuing and the command prints the installed public DID. Back up the saved `$STATE/private/evaluation/` settings and key. The running provider changes admission when you recreate it below.
 
 For an **existing** installation, apply the switch with the release’s image and TLS profile. The walkthrough’s Certbot/local-image profile uses:
 

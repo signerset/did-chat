@@ -142,25 +142,45 @@ with tempfile.TemporaryDirectory() as temp:
     render(overrides={"MESSAGING_SERVICE_DID": service_did})
 
     url = "https://decision.example.org/access/v1/evaluation"
+    caller = ["deploy/operator", "caller-did", "--caller-key"]
+    for invalid in (work / "missing.pem", private / "mas/rsa.pem", policy):
+        result = subprocess.run([*caller, invalid], capture_output=True)
+        assert result.returncode and not result.stdout and b"invalid caller key" in result.stderr
+    assert not (work / "missing.pem").exists()
     for algorithm in ("ED25519", "EC"):
-        key = work / (algorithm + ".pem")
+        key = work / "EC.pem" if algorithm == "EC" else private / "pending-evaluation/caller.pem"
+        if algorithm == "ED25519":
+            key.parent.mkdir(mode=0o700)
         opts = ["-pkeyopt", "ec_paramgen_curve:P-256"] if algorithm == "EC" else []
         subprocess.run(["openssl", "genpkey", "-algorithm", algorithm, *opts, "-out", key], check=True)
-        if algorithm == "EC":
-            private = work / "fresh-evaluation"
-            command = ["deploy/operator", "prepare", "--server-name", env["SERVER_NAME"]]
-        else:
-            command = ["deploy/operator", "configure-evaluation"]
-        command += ["--private-settings", private, "--caller-key", key, "--evaluation-url"]
-        wrong = subprocess.run(command + ["http://decision.example.org/eval"], capture_output=True)
-        assert wrong.returncode and not (private / "evaluation").exists()
-        result = subprocess.check_output(command + [url], text=True)
+        original = key.read_bytes()
         expected = subprocess.check_output(["node", "-e", """
             const {createPublicKey} = require('node:crypto');
             const {crv,kty,x,y} = createPublicKey(require('node:fs').readFileSync(process.argv[1])).export({format:'jwk'});
             console.log('did:jwk:'+Buffer.from(JSON.stringify({crv,kty,x,y})).toString('base64url'));
         """, key], text=True).strip()
+        for _ in range(2):
+            assert subprocess.check_output([*caller, key], text=True) == expected + "\n"
+        assert key.read_bytes() == original
+        if algorithm == "EC":
+            private = work / "fresh-evaluation"
+            command = ["deploy/operator", "prepare", "--server-name", env["SERVER_NAME"]]
+        else:
+            command = ["deploy/operator", "configure-evaluation"]
+            assert not (private / "evaluation").exists()
+            assert claims("--subject", subject)["sub"] == subject
+            mismatch = subprocess.run([*command, "--private-settings", private, "--caller-key", key,
+                                       "--evaluation-url", url, "--expected-caller-did", phone], capture_output=True)
+            assert mismatch.returncode and not mismatch.stdout and b"does not match" in mismatch.stderr
+            assert not (private / "evaluation").exists() and key.read_bytes() == original
+            assert claims("--subject", subject)["sub"] == subject
+            command += ["--expected-caller-did", expected]
+        command += ["--private-settings", private, "--caller-key", key, "--evaluation-url"]
+        wrong = subprocess.run(command + ["http://decision.example.org/eval"], capture_output=True)
+        assert wrong.returncode and not (private / "evaluation").exists()
+        result = subprocess.check_output(command + [url], text=True)
         assert result.strip().endswith(expected)
+        assert (private / "evaluation/caller.pem").read_bytes() == original
         refused = subprocess.run(["deploy/operator", "invite", "--private-settings", private], capture_output=True)
         assert refused.returncode and not refused.stdout and b"without an invitation" in refused.stderr
         if algorithm == "EC":
