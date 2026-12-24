@@ -16,10 +16,10 @@ On a physical device against the stock development stack, test signup, extension
 
 | iOS spec item | Change | Source |
 |---|---|---|
-| §9.8 "dID signs the master key" binding; MSG-KEY-001 | Superseded: the dID is only a sign-in credential, and Matrix cross-signing decides device trust | did-root-auth D6 |
+| §9.8 "dID signs the master key" binding; MSG-KEY-001 | Superseded: the dID is only a sign-in credential, and Matrix cross-signing decides device trust. An agent's dID also signs one statement during setup (MVP §8.3). | did-root-auth D6 |
 | §9.9 | Decided as option A: every participant, including each agent, has its own Matrix account | did-root-auth D2 |
 | MSG-A-002; MSG-KEY-005's external identity-to-Matrix mapping | Replaced: messaging accounts are independent MAS users, not mapped from another account system | did-root-auth D3 |
-| Agent pairing | Replaced by connection invitations, acceptance by both sides, and standard Matrix verification. There is no pairing secret or custom pairing protocol. | did-root-auth D12, D13; MVP §8 |
+| Agent pairing | Replaced by connection invitations, acceptance by both sides, and standard Matrix verification. There is no pairing secret or custom pairing protocol. An owner and the agent they set up use the key check and short code in place of emoji or QR (2026-12-23). | did-root-auth D12, D13; MVP §8 |
 | Adding a device | An enrolled device authorizes it, then the new device proves it holds its own key | did-root-auth §7.4 |
 | Signup | Follow the homeserver’s admission policy. Issuer-mode staging and tests take an invitation bound to the signup key. Production clients omit `admission` and the provider checks eligibility at first signed signup. Personal key registration is deferred under MVP §14.1. | did-root-auth D12, D15, §7.2 |
 
@@ -45,7 +45,7 @@ An unrecognized exception escaping either callback also reaches the app as `.sig
 
 ## 3. Connecting with an agent
 
-**Proposed** flow for the app's side, replacing the withdrawn pairing protocol:
+**Superseded 2026-12-23 for adding an agent.** The app follows agent onboarding in `mpas-coordination-server` (`docs/features/agent-onboarding-api/spec.md` §2) and MVP §8.3. The steps below remain for connecting to an agent that was set up some other way.
 
 1. "Add agent" creates a connection invitation and shows the setup instruction: the homeserver, the owner's Matrix user ID, and the connection invitation. For a new agent, production evaluates the agent’s DID at signup. Issuer-mode staging may supply a key-bound signup invitation. Returning agents use their existing enrollment. A connection invitation requests only a connection (MVP §14.1, did-root-auth §7.2, §12.1).
 2. The agent asks to connect. The app shows the request with the agent's user ID. The owner checks it against the user ID the agent reported in its own chat, then accepts.

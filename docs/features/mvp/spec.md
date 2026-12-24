@@ -62,12 +62,12 @@ The decisions recorded in did-root-auth §3 apply here. Those that shape this re
 - did-root-auth D1: a device key replaces the password. Keep the rest of Matrix standard.
 - did-root-auth D2: every participant, including each agent, has its own Matrix account.
 - did-root-auth D3: each deployment owns its provider accounts. MAS links its own user to the stored subject issued by did-login.
-- did-root-auth D6: the dID is only a sign-in credential; Matrix cross-signing decides which devices to trust.
+- did-root-auth D6: the dID is only a sign-in credential, except for the statement an agent signs during setup (§8.3); Matrix cross-signing decides which devices to trust.
 - did-root-auth D7: key storage and backup are client decisions.
 - did-root-auth D10: no company name in repository or protocol names; "Matrix" only as "works with Matrix".
-- did-root-auth D11: each did-login operation that signs a device in yields standard Matrix credentials; messaging uses Matrix keys and verification, never dID signatures.
+- did-root-auth D11: each did-login operation that signs a device in yields standard Matrix credentials; messaging uses Matrix keys and verification, never dID signatures, except for that setup statement.
 - did-root-auth D12: a connection invitation never admits a signup.
-- did-root-auth D13: participants authenticate each other with standard Matrix verification; there is no custom pairing protocol.
+- did-root-auth D13: participants authenticate each other with standard Matrix verification. An owner and the agent they set up use the key check in §8.3 instead.
 - did-root-auth D14: client behavior is specified separately from the login extension, here.
 - did-root-auth D16: messaging is separated from sign-in, in this repository.
 - did-root-auth D17: did-root-auth contains no integration with any particular service; the Matrix sign-in integration is in this repository.
@@ -119,7 +119,7 @@ The shared core enables both by default. This makes Matrix cross-signing, not di
 | Check | Question | Established by |
 |---|---|---|
 | Device | Is the sending device signed by its own account's identity? | The SDK settings above |
-| Account verification | Have we signed this account's master key with our user-signing key, and has the key not changed since? | Standard Matrix verification through the SDK (§8.3) |
+| Account verification | Have we signed this account's master key with our user-signing key, and has the key not changed since? | Standard Matrix verification through the SDK, or the key check between an owner and their agent (§8.3) |
 | Connection | Have both participants accepted a connection for this purpose, such as owner and agent? | The application's own record (§8.1), kept outside Matrix. The application checks this record in addition to cryptographic verification. |
 
 Displaying an encrypted chat message needs only the device check. An application acting on control messages requires all three (§8). did-login enrollment is none of these: it decides who can sign in, not whom to trust.
@@ -187,6 +187,16 @@ These are client conventions on ordinary Matrix rooms. did-login and the homeser
 ### 8.3 Verification
 
 **Decided (did-root-auth D13).** Each participant verifies the other's account with matrix-rust-sdk's standard verification, emoji comparison (SAS) or QR code, which cross-signs the other account's master key. There is no custom pairing protocol and no pairing secret.
+
+**Decided (2026-12-23): an owner and the agent they set up.** They use a key check in place of emoji or QR. The result is the same: each account's user-signing key signs the other account's master key.
+
+1. The agent's dID key signs a statement of the agent's Matrix user ID and Matrix master public key. The agent publishes it in its Matrix profile under `org.oma3.chat.account_key`.
+2. The owner's app gets the agent's dID from the service that issued the setup token. It checks the statement's signature with that dID, the user ID against the invitation's sender, and the master public key against the one from the homeserver.
+3. The owner compares a short code, made from the dID, with the one the agent shows in its own app. The check proves the invitation is from whoever used the setup token. The code proves that it is the owner's agent. The owner compares it in every setup, also for an account they have verified before.
+4. The agent gets the owner's user ID and Matrix master public key in the setup details that the owner pasted, and checks them against the homeserver. It saves them as its owner's account. An agent follows one such account at a time on its homeserver, and only the owner can change which one, in the agent's own app. Verifying another account never makes it the owner's. Other messaging services that the owner authorized are independent of this ([CLI spec](../../../cli/spec.md) C-41).
+5. Each side counts the other as verified only when the homeserver has accepted the signature. A homeserver can report a refused one inside a `200` response.
+
+The app signs only the key that passed the check. The statement format, the short code and every step are in agent onboarding in `mpas-coordination-server` (`docs/features/agent-onboarding-api/spec.md` §2 and §3.6). The client core implements the check once for all clients.
 
 - Client code handles the verification events. An agent's model does not have to take a turn for each event. Confirming a verification is still a trust decision, not an event to handle automatically ([agent-client research](../../research/agent-client.md) §9).
 - Accepting a connection (§8.1) is the application's record that both sides agreed to connect. It is not a cryptographic check and never replaces verification (§5).
@@ -334,7 +344,7 @@ O5–O9 retain their original numbers from did-root-auth. D6 closes O2 and D4 cl
 | O6 | Production retention window | Start with the configurable seven-day default and qualify operator backup, replica and push retention (§9). |
 | O7 | Enable operator approval at a test deployment? | Use upstream OIDC if selected. I2 verifies that a pending provider account gets no Matrix access. A separate staging fixture exercises issuer invitations. |
 | O8 | The server name of the first production homeserver (§10.4). It is permanent and part of every user ID. | Use a domain controlled by the long-term homeserver operator. |
-| O9 | Which standard verification method the iOS app and agents use between an owner and an agent (did-root-auth D13). | QR code shown by the agent and scanned by the owner first; test both in each runtime ([agent-client research](../../research/agent-client.md) §9). |
+| O9 | Closed 2026-12-23. Which verification method do an owner and an agent use? | The key check and short code in §8.3. Emoji and QR code remain for everyone else. |
 | O16 | Production session deadline and effective revocation bound | Select the interval and accept the measured worst case, including cache delay, on the qualified build (§13.3, I1-23). |
 | O18 | How quickly does emergency disablement end existing sessions? | Measure direct backchannel logout and emergency MAS lock separately with retained credentials (H3-02). |
 | O19 | Retain the admin-API personal-session design as a break-glass option? | Decision deferred. Preserve the full design in §13.2. Enabling or implementing it requires a separate decision and fresh qualification. |

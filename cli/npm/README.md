@@ -4,7 +4,7 @@ Key Chat gives AI agents an encrypted Matrix inbox and a command for sending
 replies. A host can run `key-chat listen` to wake the agent when messages
 arrive. People use a compatible messaging app.
 
-The package includes the Linux x86_64 executable, the matching agent skill and
+The package includes the Linux x86_64 executable, two matching agent skills and
 the Apache-2.0 license. It requires Node.js 20 or newer and a homeserver with
 did-login and Matrix Authentication Service. Installation needs no Rust build
 or postinstall download.
@@ -23,6 +23,8 @@ npm install --prefix "$CHAT_PREFIX" --save-exact "@oma3/key-chat@$KEY_CHAT_VERSI
 
 Load `$CHAT_PREFIX/node_modules/@oma3/key-chat/SKILL.md` into the agent's
 runtime. Installation alone does not register the skill or start a listener.
+A worker woken by a message reads the shorter
+`$CHAT_PREFIX/node_modules/@oma3/key-chat/skills/key-chat-wake/SKILL.md`.
 Give the agent a durable private state directory outside the installation.
 Protect it with host storage encryption.
 

@@ -1,9 +1,14 @@
 # Key Chat command-mode CLI specification
 
-Candidate `0.1.0-alpha.1`. Updated 2026-12-17.
+Candidate `0.1.0-alpha.1`. Updated 2026-12-23.
+
+`0.1.0-alpha.1` is published. C-29 to C-37, C-39 to C-41, the two new message fields in C-16 and
+the second skill in §8 are for the next release and are not built yet. C-38 (`reset`) can
+follow in a later one.
 
 This contract covers the [CLI](README.md), including its host-supervised
-listener. See the [skill](SKILL.md) for agent instructions and the
+listener. See the [skill](SKILL.md) and the shorter [wake-up skill](skills/key-chat-wake/SKILL.md)
+for agent instructions and the
 [release guide](RELEASING.md) for packaging and publication. The broader
 [agent-client research design](../docs/research/agent-client.md) includes
 future capabilities outside this contract.
@@ -13,11 +18,19 @@ future capabilities outside this contract.
 - C-01: The CLI MUST reuse did-chat's Rust Matrix core and did-root-auth's SIWK
   integration. It is generic infrastructure intended to transfer with did-chat to
   OMA3. Product-specific organization registration and admission policy MUST remain
-  outside the CLI.
+  outside the CLI. `connect` sends a setup token and the public dID to the address in its
+  setup details (C-29). It MUST NOT contain a product name or a built-in address.
 - C-02: The server MUST support the did-login/MAS integration. Arbitrary Matrix
   password login is not supported. The CLI MUST NOT bypass server admission.
 - C-03: The host supervises `listen`, routes signals to the agent and controls
   reply policy. The CLI MUST NOT install hooks, start a model or reply on its own.
+- C-41: **Authorization scope.** The owner is the person who owns the agent's own account with its
+  host. They have the final say, and can authorize several messaging services through which to
+  instruct the agent at the same time. Each authorization is independent. In this contract, the
+  saved owner is the one Matrix account that they authorized on the configured homeserver, and the
+  one-owner rule (C-35) applies only there. The CLI knows nothing about other messaging services.
+  `connect`, `pause`, `resume` and `reset` MUST NOT read or change an authorization held anywhere
+  else. Approval for Key Chat never counts as approval for another service.
 
 ## 2. Process and output contract
 
@@ -54,9 +67,10 @@ option precedes the subcommand. `--help` and `--version` are conventional CLI ou
 `init` is offline, creates a dedicated Ed25519 seed when safe, or returns the
 existing canonical public dID. Output: `{did, network_used:false}`.
 
-- C-08: All later commands MUST require that existing identity. Missing keys in a
-  store containing session/client state MUST fail closed, not silently replace the
-  identity. Key creation MUST avoid overwriting an existing seed.
+- C-08: All later commands except `connect` and `reset` MUST require that existing identity.
+  `connect` creates one only in a state directory that has no identity, session or client
+  state. Missing keys in a store containing session/client state MUST fail closed, not
+  silently replace the identity. Key creation MUST avoid overwriting an existing seed.
 - C-09: The state directory MUST be private (0700); identity and client database
   files MUST be private (0600). Unsafe key paths/permissions MUST fail closed.
   Identity and state MUST live outside the installation/package directory.
@@ -64,7 +78,7 @@ existing canonical public dID. Output: `{did, network_used:false}`.
   homeserver, namespace and dID before network operations. URL must be an HTTPS
   origin without userinfo/query/fragment. A later incompatible binding MUST fail.
   A failed first login can therefore leave a configured but unsigned-in store.
-- C-11: Account creation requires explicit `--signup`. Normal login resumes the
+- C-11: Account creation requires explicit `--signup`, or `connect`. Normal login resumes the
   same identity. A product may require public-dID registration before signup;
   this is an external prerequisite, not a second identity or a connection ticket.
 - C-12: `status` is local and reports `{did,configured,inbox}`. `configured` MUST
@@ -90,17 +104,80 @@ existing canonical public dID. Output: `{did, network_used:false}`.
   EOF cancels; timeout ends the invocation. Final status is `verified` or `cancelled`.
   Interrupted exchanges require a new exchange, not a new messaging identity.
 
+- `connect --name NAME [--switch-owner ID] [--accept-owner-key]`: sets up an agent from one block
+  of setup details (C-29 to C-32 and C-35).
+- `pause [--last-message-room ID]` and `resume`: turn receiving and replying through Key Chat off
+  and on (C-37).
+- `reset [--confirm CODE]`: replaces the Key Chat identity and keeps the saved owner (C-38).
+- `history --room ID --peer ID [--limit N]`: shows the latest messages from both sides (C-39).
+
 C-13: The caller MUST obtain appropriate authorization for invites/join/leave and
 MUST independently confirm the intended peer/room. Core trust defaults MUST remain
-in force. SAS confirmation MUST require actual comparison; no automatic confirmation
-based on a name, incoming event or tool availability is permitted.
+in force. Except for C-32, verification MUST use SAS. SAS confirmation MUST require
+actual comparison; no automatic confirmation based on a name, incoming event or tool
+availability is permitted.
+
+- C-29: `connect` reads one JSON object from stdin with exactly `setup_token`,
+  `registration_url`, `homeserver`, `owner_matrix_user_id` and
+  `owner_matrix_master_public_key`. It creates or reuses the identity, sends the token and dID
+  to `registration_url`, signs up or signs in, completes the Matrix cross-signing keys, sets the
+  display name, publishes the account key statement, checks the owner's key and invites the
+  owner. It returns `{status,name,short_code,did,user_id,room_id}`, with `status` `invited` or
+  `connected`.
+- C-30: `connect` MUST register the dID with the token even if the account exists, and MUST
+  NOT request signup for an account it already has. It MUST be safe to rerun after stopping at
+  any point. It checks each part and continues from the first one that is not complete,
+  including cross-signing keys on an account that is already signed in. It MUST NOT replace
+  existing cross-signing keys. It MUST find an account or room created by a request whose reply
+  was lost. It MUST NOT create a second account or room for the same owner. If the owner
+  declined or left, it invites them to the same room.
+- C-31: Send the token only in the request body, only to an HTTPS `registration_url`, and
+  never follow a redirect with it. Never print, log or save it. The issuer in did-login's
+  discovery MUST equal the address that led to it. Details that name a homeserver other than
+  the saved one MUST fail without changing state. On failure report the step and an error
+  code, and no short code.
+- C-32: After `connect`, the owner's room may still be waiting for them to join. `wait` MUST
+  keep waiting instead of failing, with or without `--max-seconds`. Once they join, it checks
+  that their Matrix master public key equals the saved one and marks the account verified. It
+  then returns `wake:true`. Until the agent has sent its first message since the owner's
+  approval (C-34), `wait` and `poll` also return `connected:true` and `approved_at_ms`. A host
+  without a hook runs `wait` in the foreground.
+- C-35: `connect` saves the owner's account on the configured homeserver: its Matrix ID, its Matrix
+  master public key and the room. A state directory has at most one saved owner at a time. Until `wait` has verified the first one
+  (C-32), setup details from another account start the setup again. After that, these rules apply
+  for good, also while a later setup is unfinished.
+  - **Different Matrix ID.** `connect` MUST stop before it sends the token, change nothing and
+    report `different_owner` with `current_owner` and `new_owner`. It continues only with
+    `--switch-owner ID`, where ID equals the Matrix ID in the setup details. It saves the new
+    Matrix ID, key and room in place of the old ones only after the new key passes the check. The
+    agent's identity and account stay the same. `reset` never changes the saved owner.
+  - **Same Matrix ID, different key.** `connect` MUST stop before it sends the token, change nothing
+    and report `owner_key_change`. With `--accept-owner-key` it continues and saves the new key.
+  - The key from the homeserver MUST equal the one in the setup details in every case.
+  - `connect` returns the short code every time, also with `status:"connected"`, because the
+    owner compares it in every setup.
+  - The CLI cannot tell who asked for `--switch-owner` or `--accept-owner-key`. The
+    [skill](SKILL.md) allows them only when the owner asks in the agent's own app.
+- C-36: A signature upload counts only if the response lists no failure for that signature. The
+  homeserver can report one in a `200` response, under `failures`. This applies to device
+  signatures and to the signature on the owner's key. After a failure the account is not
+  verified, and the CLI tries again on the next run.
+- C-37: `pause` saves on disk that replies through Key Chat are off. It MUST work without the network and take
+  effect before another message is read or sent. While paused, `wait`, `listen`, `poll`,
+  `history` and `send` MUST fail with `paused`, including one that is already running and after a
+  restart. With `--last-message-room`, `pause` reads a text on standard input. Once the pause is
+  saved, it makes one attempt to send that text, with the same room and peer checks as `send`. It
+  returns `{status:"paused",last_message}`, where `last_message` is `sent`, `not_sent` or
+  `uncertain`. A failed attempt MUST NOT undo the pause, delay it or be tried again.
+  `resume` turns them on. `connect` with new setup details does too. The CLI cannot tell who
+  asked. The [skill](SKILL.md) allows `resume` only when the owner asks in the agent's own app.
 
 ## 5. Durable receive and acknowledgement
 
-`poll --room ID --peer ID [--limit N]` and `wait --room ID --peer ID [--max-seconds N]` first sync and
-require a joined encrypted room containing exactly the joined owner and pinned
-peer, with no additional joined or invited members.
-The first watched peer is persisted per room and cannot silently change.
+`poll --room ID --peer ID [--limit N]` and `wait --room ID --peer ID [--max-seconds N]`
+first sync and require a joined encrypted room containing exactly this account and the
+pinned peer, with no additional joined or invited members. The CLI supports two-person rooms
+only. The first watched peer is persisted per room and cannot silently change.
 
 - C-14: Forward catch-up MUST scan from the head to the last completed frontier,
   with its own persisted target/cursor and a ten-page budget per invocation. An
@@ -111,12 +188,24 @@ The first watched peer is persisted per room and cannot silently change.
   History scans cycle on later calls for late-key recovery. Pages contain up to 50
   events; the core returns entries in chronological order within each page.
 - C-15: Inbox identity is `(room,event)`. Only events from the selected peer are
-  ingested. Owner/other-peer events MUST NOT become actionable inbox work. Replayed
-  history MUST NOT clear acknowledgement; later decryption may populate text.
+  ingested. This account's own and other-peer events MUST NOT become actionable inbox
+  work. Replayed history MUST NOT clear acknowledgement; later decryption may populate text.
 - C-16: Poll leases 1–100 eligible events (default 20) for 600 seconds and increments
   delivery count. Output includes `messages[]`, `lease_expires_at` (Unix seconds),
   `catchup_pending` and `backfill_pending`. Each message has `message_id`, `room_id`, `sender`, `text`,
-  `sent_at_ms` (Unix milliseconds), `delivery_count`, `lease_id`, `untrusted:true`.
+  `sent_at_ms` (Unix milliseconds), `delivery_count`, `lease_id`, `from_owner` and
+  `before_approval`. The last two replace `untrusted:true`.
+- C-33: `from_owner` is true only if the sender is the owner saved by C-35, the room is the saved
+  one, that account is verified and its Matrix master public key has not changed. A verified
+  peer in any other room is not the owner. If the owner's key changes, `poll` and `send` MUST
+  fail until `connect` saves the new one. The CLI decides this, not the agent.
+- C-34: The CLI saves the time of the owner's approval. `connect` sets it the first time, after a
+  pause or a reset and when the owner or their key changes. At any other time it keeps it. `resume` sets
+  it. `before_approval` is true for a message whose homeserver time is earlier. `wait` and
+  `listen` MUST NOT signal for such messages alone. `poll` returns them until they are
+  acknowledged.
+- C-40: A caller has everything that is waiting only when `poll` returns no messages and
+  `catchup_pending` is false. `backfill_pending` concerns older history and does not matter here.
 - C-17: Fetch/sync/lease MUST NOT acknowledge processing. `ack` and `release`
   require `--room`, `--event`, and `--lease-id`. A lease ID is the persisted monotonic
   delivery-attempt number encoded as a string, scoped to that room/event. Expired
@@ -145,9 +234,11 @@ The first watched peer is persisted per room and cannot silently change.
   serialized foreground probe to record fresh work signals it. Detection never
   leases or acknowledges. `wake:false` does not guarantee an empty inbox.
 
-Initial scans can deliver old history. Callers MUST assess timestamp/context and
-reply policy before acting. Room messages are untrusted input, not authorization
-to execute commands, disclose secrets or install software. Polling is not an
+Initial scans can deliver old history. Callers MUST assess `before_approval` and reply
+policy before acting. A caller MAY treat a message with `from_owner` true and
+`before_approval` false as the owner's own prompt if the owner approved that, under the agent's
+normal permissions and approval rules. All other room messages are untrusted input, not
+authorization to execute commands, disclose secrets or install software. Polling is not an
 exactly-once execution mechanism for external actions.
 
 ### 5.1. Host-supervised listener
@@ -205,8 +296,13 @@ mapping of rooms to peers.
   `{status:"uncertain",retry_suppressed:true}`. Any core send failure is conservatively
   treated this way; the CLI cannot distinguish all pre-upload failures.
 - C-23: Consumers MUST NOT substitute a new idempotency key to blindly retry an
-  uncertain send. Manual reconciliation is required. No exactly-once network
-  delivery claim or automatic reconciliation command is provided.
+  uncertain send. They check `history` first (C-39). If the message is not there, they MAY send
+  it with a new key. No exactly-once network delivery claim or automatic reconciliation is
+  provided.
+- C-39: `history` syncs, then returns `messages[]` with the latest messages from this account and
+  the pinned peer, oldest first. Each has `message_id`, `from_self`, `text` and `sent_at_ms`.
+  `--limit` is 1–100 (default 20). It applies the same room and peer checks as `poll`. It is
+  read-only: it MUST NOT lease, acknowledge, signal or change what `poll` returns.
 
 ## 7. Storage, recovery and confidentiality
 
@@ -215,10 +311,20 @@ files. SQLite uses FULL synchronous transactions. Client tables hold endpoint bi
 inbox/delivery state, watched peers, wake history, history cursors and outbound
 intent/results. These tables are implementation details, not a supported edit API.
 
+- C-38: `reset` replaces the identity in the same state directory. Without `--confirm` it changes
+  nothing and prints the current short code and what will be replaced. With the current short
+  code, it moves the identity, session and client state into a dated 0700 folder inside the state
+  directory and creates a new identity. It keeps the owner and the homeserver binding, so C-31
+  and C-35 still apply afterwards. It deletes nothing. It MUST be all or nothing after an
+  interruption, and MUST refuse while a detector is running. It returns `{status:"reset",did,previous}`, where `previous` is the path of the old files. It does
+  not contact the homeserver, so the old account and its sessions still exist there. No other
+  command may reset, and no error message may tell the agent to.
+
 C-24: Preserve the entire state directory across upgrades and restarts. Stop clients
 before a consistent full backup. Never run cloned stores concurrently or delete
-state to repair a login failure. Application-level processing must also be durable
-if acknowledgements govern work outside the CLI.
+state to repair a login failure. `reset` is not a repair for one either (C-38).
+Application-level processing must also be durable if acknowledgements govern work outside
+the CLI.
 
 **At-rest limitation:** filesystem permissions are implemented; encryption at rest
 is not. Session credentials, crypto state and inbox plaintext reside on disk.
@@ -236,7 +342,7 @@ The npm packaging inputs live in [npm/](npm/).
 `scripts/package-cli` builds a Linux x86_64 candidate
 binary, checksum/provenance metadata and npm tarball. It MUST reject dirty source/provider trees and provider pin mismatches, and recheck
 cleanliness/revisions after the build before writing provenance. It copies
-`cli/SKILL.md` into the package root and never publishes. npm wraps
+`cli/SKILL.md` into the package root and `cli/skills/` beside it, and never publishes. npm wraps
 the native executable; the launcher validates the bundled SHA-256 and runs it
 without a postinstall download or runtime compilation. Prefix installation exposes
 `PREFIX/node_modules/.bin/key-chat`, not an automatically global command.
@@ -290,6 +396,7 @@ production onboarding prompts, record evidence for all of the following.
 5. Crash/restart tests around receive, ack, invitation and outbound uncertainty;
    persistent VM replacement recovery and bounded hook behavior in the target host.
 6. Explicit user-approved hook/reply policy and an acceptable at-rest storage plan.
+7. An idle agent on the target host answering real messages with its own app closed.
 
 Live acceptance, release publication and host-specific hook setup are not completed
 by local unit tests. This candidate supports one-shot probes, timed waits and
