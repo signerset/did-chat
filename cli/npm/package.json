@@ -1,6 +1,6 @@
 {
   "name": "@oma3/key-chat",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Generic Matrix messaging CLI with SIWK sign-in",
   "license": "Apache-2.0",
   "bin": {
@@ -12,6 +12,8 @@
     "SHA256SUMS",
     "README.md",
     "SKILL.md",
+    "TROUBLESHOOTING.md",
+    "skills/key-chat-wake/SKILL.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.txt",
     "RUST-COPYRIGHT.html",

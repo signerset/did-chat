@@ -39,7 +39,9 @@ jobs:
           state=$(mktemp -d)
           tarball=$(cat .local/cli-release/npm-tarball.txt)
           npm install --offline --ignore-scripts --prefix "$prefix" ".local/cli-release/$tarball"
+          cmp cli/skills/key-chat-wake/SKILL.md "$prefix/node_modules/@oma3/key-chat/skills/key-chat-wake/SKILL.md"
           cmp cli/SKILL.md "$prefix/node_modules/@oma3/key-chat/SKILL.md"
+          cmp cli/TROUBLESHOOTING.md "$prefix/node_modules/@oma3/key-chat/TROUBLESHOOTING.md"
           for file in LICENSE THIRD_PARTY_NOTICES.txt RUST-COPYRIGHT.html MPL-SOURCES; do
             diff -r ".local/cli-release/$file" "$prefix/node_modules/@oma3/key-chat/$file"
           done
@@ -48,5 +50,5 @@ jobs:
           "$prefix/node_modules/.bin/key-chat" --state-dir "$state" init > "$prefix/second.json"
           cmp "$prefix/first.json" "$prefix/second.json"
           "$prefix/node_modules/.bin/key-chat" --state-dir "$state" status
-      - name: Native rooms, CLI listener and verification acceptance (disposable stack)
+      - name: Native rooms, CLI listener and encrypted mentions (disposable stack)
         run: python3 scripts/check-cli-stack

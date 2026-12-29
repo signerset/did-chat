@@ -23,9 +23,13 @@ try:
         env["CHAT_TEST_STORE"]=directory
         def test(name):
             run(["cargo","test","--locked","-p","did-chat-core","--test","matrix","--","--ignored","--exact",name,"--nocapture"])
+        run(["cargo","test","--locked","-p","did-chat-ffi","--lib","--","--ignored","--exact","reauthorization::session_ends","--nocapture"])
         test("sdk_lifecycle")
         test("two_phone_room")
         test("inviter_first_after_acceptance")
+        test("invited_peer_reads_offline_greeting")
+        test("der_statement_roundtrip")
+        test("resume_ignores_profile_outage")
         # Snapshot the fixture before the peer ever creates a master key. Keep the
         # observer's verified local store when the server and peer restore that snapshot.
         # This exercises an actual remote identity change without a reset-approval API.
@@ -56,6 +60,9 @@ try:
         env["CHAT_TEST_RESTORE_STAGE"]="restored"
         test("peer_identity_continuity")
         well_known = state/"tls/matrix-client.json"
+        # The renderer installs discovery read-only. This isolated fixture
+        # deliberately mutates the document for negative discovery probes.
+        well_known.chmod(0o644)
         original = json.loads(well_known.read_text())
         mismatch = json.loads(well_known.read_text())
         mismatch["org.oma3.chat.did_login"]["client_id"] = "another-service"

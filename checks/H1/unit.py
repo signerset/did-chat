@@ -1,4 +1,4 @@
-"""Exercise the core's consent checks and deterministic signup retry clock."""
+"""Exercise the core's consent checks and single-attempt signup errors."""
 import os
 import subprocess
 import sys

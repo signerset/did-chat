@@ -11,11 +11,15 @@ pub struct HistoryEntry {
     pub event_id: String,
     pub sender: String,
     pub body: Option<String>,
+    pub mentions_self: bool,
     pub timestamp_ms: u64,
     pub decryption_issue: Option<String>,
 }
 #[derive(Debug)]
 pub struct HistoryPage {
+    /// Earliest invitation or membership of this installation's account
+    /// observed on this page. No decrypted message is inferred from it.
+    pub access_ms: Option<u64>,
     pub entries: Vec<HistoryEntry>,
     pub next: Option<String>,
 }
@@ -31,7 +35,15 @@ fn issue(reason: &UnableToDecryptReason) -> &'static str {
         _ => "unable_to_decrypt",
     }
 }
-pub(super) fn entry(event: TimelineEvent) -> Option<HistoryEntry> {
+fn mentions_self(content: &serde_json::Value, user: &str) -> bool {
+    content
+        .get("m.mentions")
+        .and_then(|m| m.get("user_ids"))
+        .and_then(|ids| ids.as_array())
+        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(user)))
+}
+
+pub(super) fn entry(event: TimelineEvent, user: &str) -> Option<HistoryEntry> {
     let id = event.event_id()?.to_string();
     let timestamp_ms = event.timestamp.map(|t| u64::from(t.0)).unwrap_or(0);
     let raw: serde_json::Value = serde_json::from_str(event.raw().json().get()).ok()?;
@@ -56,6 +68,7 @@ pub(super) fn entry(event: TimelineEvent) -> Option<HistoryEntry> {
                 event_id: id,
                 sender,
                 body: Some(body),
+                mentions_self: mentions_self(content, user),
                 timestamp_ms,
                 decryption_issue: None,
             })
@@ -64,6 +77,7 @@ pub(super) fn entry(event: TimelineEvent) -> Option<HistoryEntry> {
             event_id: id,
             sender,
             body: None,
+            mentions_self: false,
             timestamp_ms,
             decryption_issue: Some(issue(&utd_info.reason).into()),
         }),
@@ -71,6 +85,24 @@ pub(super) fn entry(event: TimelineEvent) -> Option<HistoryEntry> {
     }
 }
 impl Chat {
+    /// Find the latest message even when newer events are membership changes.
+    pub async fn latest_message_time(&self, room: &str) -> Result<Option<u64>> {
+        let mut cursor = None;
+        loop {
+            let page = self.room_history(room, cursor.clone(), 50).await?;
+            if let Some(entry) = page.entries.last() {
+                return Ok(Some(entry.timestamp_ms));
+            }
+            if page.next.is_none() {
+                return Ok(None);
+            }
+            if cursor == page.next {
+                return Err(Error::Room);
+            }
+            cursor = page.next;
+        }
+    }
+
     /// Backwards pages use the SDK's existing keys and configured sender-trust policy.
     /// Calling again can decrypt an event whose key arrived after its initial sync.
     pub async fn room_history(
@@ -83,15 +115,39 @@ impl Chat {
         if !(1..=100).contains(&limit) || from.as_ref().is_some_and(|s| s.len() > 4096) {
             return Err(Error::Invalid);
         }
-        self.with_client(async move |client| {
+        self.with_room_client(async move |client| {
             let room = client.get_room(&id).ok_or(Error::Room)?;
             let mut options = MessagesOptions::backward();
             options.from = from;
             options.limit = limit.into();
             let page = room.messages(options).await?;
-            let mut entries: Vec<_> = page.chunk.into_iter().filter_map(entry).collect();
+            let access_ms = page
+                .chunk
+                .iter()
+                .filter_map(|event| {
+                    let raw: serde_json::Value =
+                        serde_json::from_str(event.raw().json().get()).ok()?;
+                    if raw["type"] == "m.room.member"
+                        && raw["state_key"] == self.user_id()
+                        && matches!(
+                            raw["content"]["membership"].as_str(),
+                            Some("invite" | "join")
+                        )
+                    {
+                        raw["origin_server_ts"].as_u64()
+                    } else {
+                        None
+                    }
+                })
+                .min();
+            let mut entries: Vec<_> = page
+                .chunk
+                .into_iter()
+                .filter_map(|e| entry(e, self.user_id()))
+                .collect();
             entries.reverse();
             Ok(HistoryPage {
+                access_ms,
                 entries,
                 next: page.end,
             })
@@ -106,6 +162,22 @@ mod tests {
         deserialized_responses::UnableToDecryptInfo,
         ruma::{events::AnySyncTimelineEvent, serde::Raw},
     };
+    #[test]
+    fn only_an_exact_user_mention_counts() {
+        let user = "@me:example.test";
+        for content in [
+            serde_json::json!({"body":user}),
+            serde_json::json!({"m.mentions":{"room":true}}),
+            serde_json::json!({"m.mentions":{"user_ids":["@Me:example.test","@me:other.test"]}}),
+            serde_json::json!({"m.mentions":{"user_ids":user}}),
+        ] {
+            assert!(!mentions_self(&content, user));
+        }
+        assert!(mentions_self(
+            &serde_json::json!({"m.mentions":{"user_ids":["@you:example.test", user]}}),
+            user
+        ));
+    }
     fn raw() -> Raw<AnySyncTimelineEvent> {
         Raw::from_json(
             serde_json::value::to_raw_value(&serde_json::json!({
@@ -117,7 +189,7 @@ mod tests {
     }
     #[test]
     fn plaintext_is_not_promoted_to_encrypted_history() {
-        assert!(entry(TimelineEvent::from_plaintext(raw())).is_none());
+        assert!(entry(TimelineEvent::from_plaintext(raw()), "@b:example.test").is_none());
     }
     #[test]
     fn placeholder_keeps_id_but_never_body() {
@@ -130,7 +202,7 @@ mod tests {
                 },
             },
         );
-        let item = entry(event).unwrap();
+        let item = entry(event, "@b:example.test").unwrap();
         assert_eq!(item.event_id, "$test");
         assert!(item.body.is_none());
         assert_eq!(item.decryption_issue.as_deref(), Some("missing_room_key"));

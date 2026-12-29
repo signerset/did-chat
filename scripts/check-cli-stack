@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run native rooms, supervised listening, timed-wait delivery and SAS on a fresh stack."""
+"""Run native rooms, supervised listening, timed-wait delivery and mentions on a fresh stack."""
+import json
 import os
 import secrets
 import socket
@@ -19,11 +20,40 @@ env = dict(os.environ,DID_CHAT_STACK_INSTANCE=instance,DID_CHAT_STACK_PORT=port,
 def run(args):
     subprocess.run(args,cwd=root,env=env,check=True)
 try:
+    run(['deploy/local/stack','prepare'])
+    # Only the disposable stack has this synthetic registration service.
+    conf = state/'tls/nginx.conf'
+    marker = 'server_name matrix.'+env['CHAT_TEST_SITE']+';'
+    if conf.read_text().count(marker) != 1:
+        raise SystemExit("missing unique test homeserver block")
+    conf.write_text(conf.read_text().replace(marker, marker + """
+          location = /fixture/register { default_type application/json; return 200 '{"status":"registered"}'; }
+          location = /fixture/redirect { return 307 /fixture/register; }
+    """))
+    # Deliver the 250 real encrypted events in the backlog test without
+    # spending twenty minutes on Synapse's per-account message throttle.
+    # Explicit refusals and Retry-After are exercised by setup_replies.py.
+    synapse = state/'synapse/synapse.json'
+    settings = json.loads(synapse.read_text())
+    settings['rc_message'] = {'per_second': 50, 'burst_count': 300}
+    synapse.write_text(json.dumps(settings))
     run(['deploy/local/stack','up'])
     with tempfile.TemporaryDirectory(dir=state) as directory:
         env['CHAT_TEST_STORE']=directory
-        for case in ['two_phone_room','inviter_first_after_acceptance']:
+        for case in ['two_phone_room','inviter_first_after_acceptance',
+                     'invited_peer_reads_offline_greeting','der_statement_roundtrip',
+                     'resume_ignores_profile_outage']:
             run(['cargo','test','--locked','-p','did-chat-core','--test','matrix','--','--ignored','--exact',case,'--nocapture'])
-        run(['cargo','test','--locked','-p','key-chat','--features','test-stack','--test','verification_stack','--','--ignored','--nocapture'])
+        # Each scenario creates several users. Bound simultaneous scenarios
+        # sharing a single provider while exercising concurrency within them.
+        cli = ['cargo','test','--locked','-p','key-chat','--features','test-stack',
+               '--test','verification_stack','--','--ignored','--nocapture']
+        outage = 'recovery_service_outage'
+        run(cli + ['--test-threads=2', '--skip', outage])
+        env['CHAT_TEST_EXCLUSIVE'] = instance
+        env.pop('CHAT_TEST_FIRST_KEY_LOGOUT', None)
+        run(cli + ['--exact', outage])
+        env['CHAT_TEST_FIRST_KEY_LOGOUT'] = '1'
+        run(cli + ['--exact', outage])
 finally:
     run(['deploy/local/stack','clean'])

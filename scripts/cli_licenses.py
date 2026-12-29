@@ -9,6 +9,7 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
+GUIDES = ('SKILL.md', 'TROUBLESHOOTING.md', 'skills/key-chat-wake/SKILL.md')
 LICENSES = ROOT / 'cli/licenses'
 TARGET = 'x86_64-unknown-linux-gnu'
 REGISTRY = 'registry+https://github.com/rust-lang/crates.io-index'
@@ -182,9 +183,13 @@ def verify_tarball(tarball, files):
         names = {entry.name for entry in entries}
         expected = {'package/' + name for name in files}
         expected.update({'package/' + name for name in
-                         ('package.json', 'README.md', 'SKILL.md', 'run.cjs', 'SHA256SUMS', 'bin/key-chat')})
+                         ('package.json', 'README.md', *GUIDES, 'run.cjs', 'SHA256SUMS', 'bin/key-chat')})
         if len(names) != len(entries) or names != expected or not all(e.isfile() for e in entries):
             raise ValueError('Unexpected or missing release files: ' + repr(sorted(names ^ expected)))
+        for name in GUIDES:
+            source = (ROOT / 'cli' / name).read_bytes()
+            if not source or package.extractfile('package/' + name).read() != source:
+                raise ValueError(f'Incorrect packaged guide: {name}')
         for name, data in files.items():
             if package.extractfile('package/' + name).read() != data:
                 raise ValueError(f'Incorrect packaged license material: {name}')

@@ -6,29 +6,80 @@
 
 ## Stock MAS app integration
 
-Refresh the sibling did-root-auth and did-chat checkouts together and rebuild the local Swift package with `scripts/package-native apple`. Integrate the matching generated wrapper and XCFramework in the app and its extension. Keep the permanent account ID, signer and per-device App Group directory consistent across processes. Reuse the existing device store when the verified homeserver and account match.
+Refresh the sibling did-root-auth and did-chat checkouts together and rebuild the local Swift package with `scripts/package-native apple`. Integrate the matching generated wrapper and XCFramework in the app and its extension. Keep the permanent account ID, signer, Matrix device ID and per-device App Group directory consistent across the app and its extension. Reuse the existing device store when the verified homeserver and account match.
 
-Use the core’s signup, enrollment and resume entry points. The core owns consent, PKCE, session storage and renewal. Surface `ChatError.UnexpectedPage` as a stopped sign-in. Present `ChatError.ResetUnavailable` as an unavailable operation and keep first-time cross-signing and normal device verification available. The MAS upstream secret belongs exclusively to the server registration.
+Use a fresh `discover` handle for each attempt. Call `signUp(username:label:issuerToken:)` once for an admitted new account, or `resume(account:)` for an existing one. Show the returned admission answer and honor `retryAfterSeconds`. A retry needs an explicit new attempt with the same signer and directory. Remove calls to `signUpWhenAdmitted` and `cancelSignup` and cases for `SignupCancelled` and `SignupTimedOut`. Signer cancellation remains a distinct sign-in failure. The core owns consent, PKCE, session storage and renewal. Surface `ChatError.UnexpectedPage` as a stopped sign-in. Present `ChatError.ResetUnavailable` as an unavailable operation and keep first-time cross-signing available. The MAS upstream secret belongs exclusively to the server registration.
 
-On a physical device against the stock development stack, test signup, extension resume and sync, encrypted send and receive, explicit verification, and enrollment of another device into the original account. Record the OS, package revisions and results. For production qualification, repeat against the candidate MAS with both settings enabled. Once implemented, use the candidate core’s supported reset flow and verify each reset needs a new signed approval. Exercise foreground and extension sync across the deadline. When the locked device prevents a required background signature, verify that the app receives `.signerUnavailable`. After unlock, resume with a fresh login handle and the same signer and store. Verify that the account, Matrix device and encryption keys are preserved. Record the candidate digest alongside the app results. Stock development retains the reset-unavailable behavior.
+**When a session ends.** Rebuild the app and extension with this core. Keep the same native calls and order. Continue syncing an open messenger, or call `resume(account:)` on a new handle with the saved signer, account and store. The core republishes missing device keys and checks the signature and one-time keys. A direct account lookup may also renew the session. Keep reading `nextMessage()` across recovery. Merge it with room history by room and event ID, including events sent just before logout. If the event stream reports `MissedMessages`, read the gap from history. Senders also need this build to share a new room key when a recipient lost its queued one. An earlier message without its room key may stay unreadable. Show that state and let the user ask for a resend. A `ChangedIdentity` failure during recovery can mean the homeserver returned different keys for this installation. Stop and preserve the store. Never clear keys or silently enroll another device to work around it.
+
+On a physical device against the stock development stack, test signup, extension resume and sync, encrypted send and receive, and acceptance of a contact by its short code. Recovery on another phone and replacement of a stolen account (MVP §14.1) are needed before production, not for the next CLI release. Record the OS, package revisions and results. For production qualification, repeat against the candidate MAS with both settings enabled. Once implemented, use the candidate core’s supported reset flow and verify each reset needs a new signed approval. Exercise foreground and extension sync across the deadline. When the locked device prevents a required background signature, verify that the app receives `.signerUnavailable`. After unlock, resume with a fresh login handle and the same signer and store. Verify that the account, Matrix device and encryption keys are preserved. Record the candidate digest alongside the app results. Stock development retains the reset-unavailable behavior.
 
 ## 1. Decisions to record in the iOS spec
 
 | iOS spec item | Change | Source |
 |---|---|---|
-| §9.8 "dID signs the master key" binding; MSG-KEY-001 | Superseded: the dID is only a sign-in credential, and Matrix cross-signing decides device trust | did-root-auth D6 |
+| §9.8 "dID signs the master key" binding; MSG-KEY-001 | Superseded: Matrix cross-signing decides which devices to trust. Every account's dID also signs one public statement that names its Matrix master key (MVP §8.5). | did-root-auth D6, MVP D11 |
 | §9.9 | Decided as option A: every participant, including each agent, has its own Matrix account | did-root-auth D2 |
 | MSG-A-002; MSG-KEY-005's external identity-to-Matrix mapping | Replaced: messaging accounts are independent MAS users, not mapped from another account system | did-root-auth D3 |
-| Agent pairing | Replaced by connection invitations, acceptance by both sides, and standard Matrix verification. There is no pairing secret or custom pairing protocol. | did-root-auth D12, D13; MVP §8 |
-| Adding a device | An enrolled device authorizes it, then the new device proves it holds its own key | did-root-auth §7.4 |
-| Signup | Follow the homeserver’s admission policy. Issuer-mode staging and tests take an invitation bound to the signup key. Production clients omit `admission` and the provider checks eligibility at first signed signup. Personal key registration is deferred under MVP §14.1. | did-root-auth D12, D15, §7.2 |
+| Agent pairing | Replaced by connection invitations, acceptance by both sides, and the key check and short code, for people and agents alike. There is no emoji or QR code step, pairing secret or custom pairing protocol. | did-root-auth D12, D13; MVP D11, §8 |
+| Replacing a phone | One account item in iCloud Keychain holds the sign-in key and the account's three Matrix cross-signing keys. A new phone finds it, signs in and imports the keys. The old phone is not needed, and may still be signed in. Each phone is its own Matrix device. Using several phones at the same time is future work. | MVP D12, §13.4, §14.1 |
+| Interrupted setup | A phone that finds an account item without an account finishes the setup with the same keys, after the person confirms. | MVP §14.1 |
+| Stolen keys | The app makes a replacement account whose item names the old one, withdraws the old registration, and shows how to ask the operator to close the old account. Contacts and agents have to accept the new account. | MVP §14.1 |
+| Signup | Follow the homeserver’s admission policy. Issuer-mode staging and tests take an invitation bound to the signup key. Production clients omit `admission` and the provider checks eligibility at first signed signup. A person's key is registered with the operator's admission service before signup. | did-root-auth D12, D15, §7.2 |
 
 ## 2. Sign-in and keys
 
-- Consume the shared core's Swift package and implement the Secure Enclave signer (MVP §4.1, did-root-auth §9.1).
+- Consume the shared core's Swift package and implement the signer (MVP §4.1, did-root-auth §9.1), the synced key storage and the contact records (MVP §14.1).
+- **The sign-in key must be a synced software key.** Make a P-256 key outside the Secure Enclave. A Secure Enclave key can never be copied to another phone, and turning on sync later does not change that. Test accounts that use one are not carried over: the production app starts with new accounts.
+- **Save one account item before signup** (MVP §14.1). It is one generic password item in iCloud Keychain, with the fields below. Never change or overwrite it. If it cannot be saved, do not sign up. The core has to provide a call that makes the three Matrix private keys, one that sets up an account with them, and one that recovers an account with them. None of the three exists yet.
+
+  | Field | Value |
+  |---|---|
+  | `version` | `1` |
+  | `homeserver` | The homeserver URL |
+  | `issuer` | The did-login issuer |
+  | `did` | The account's dID, as canonical `did:jwk` text |
+  | `sign_in_key` | The P-256 private key, 32 bytes |
+  | `matrix_master_key`, `matrix_self_signing_key`, `matrix_user_signing_key` | The three private keys, 32 bytes each, as the core returns them |
+  | `matrix_master_public_key` | 32 bytes in standard unpadded base64, as in the statement (MVP §8.5) |
+  | `contact_records_key` | 32 random bytes. Used only to encrypt the contact records. |
+  | `app` | Optional private client metadata. If the app has its own login, include its stable account scope and service. Enforce the same scope, issuer, homeserver and environment in the app and extension before selecting a store or opening any synced item. Never publish this field. |
+  | `replaces` | Only in a replacement account: the dID of the account that it replaces. Leave it out if that dID is not known. |
+
+- **Save the Matrix user ID** in a second item after the first sign-in.
+- **An account item can be there before the account is.** Start with sign-in. Only `key_not_enrolled` permits a confirmed same-key signup retry after registration and pending operations are reconciled. The key may also have been removed. On `account_id_reserved`, recheck sign-in to the saved dID and stop if still unenrolled. Never retry signup on known removal, replacement, closure or outage. MVP §14.1 lists each case. The core has to report them as separate results, which it does not do yet.
+- **An account item can belong to a replaced account.** Leave out any account that another item names in `replaces`. On a new phone, check the registration before restoring an account, and treat `account_deactivated` as closed. Resume withdrawal from `replaces` after a crash or lost reply. An old item can appear valid before withdrawal completes. Recheck on sync and service recovery. Stop using a known superseded account immediately and ask before switching an active account (MVP §14.1).
+- **How to save them.** Use [`kSecAttrSynchronizable`](https://developer.apple.com/documentation/security/ksecattrsynchronizable). Such an item cannot use an accessibility value that ends in `ThisDeviceOnly`. Use `kSecAttrAccessibleAfterFirstUnlock`, so that the extension can sign while the phone is locked. Put the items in an access group that the app and the extension share. Name each item after the account's dID and homeserver.
+- **Never delete a synced item** when the person signs out, reinstalls or clears local data. That deletes it on every phone.
+- **Do not say that the account is backed up.** We found no Apple call that tells the app whether an item has reached iCloud, or whether iCloud Keychain is on. If you know one, tell us. Otherwise explain to the person how to check it in Settings.
+- **Save a contact record** for each accepted contact in the private database of the app's CloudKit container (MVP §14.1). Do not use iCloud Keychain for this, or rely on CloudKit's encrypted fields. On a new phone, check each contact against its record before sending. The SDK does not warn about a key that changed while the person had no phone. If a contact has no record, do not save one until the person accepts the contact again.
+
+  Each record is a JSON object:
+
+  | Field | Value |
+  |---|---|
+  | `version` | `1` |
+  | `account_did` | The person's own dID |
+  | `user_id` | The contact's full Matrix user ID |
+  | `did` | The contact's dID, or `null` if the account had no valid statement |
+  | `matrix_master_public_key` | The key that the person accepted, encoded as in the account item |
+  | `state` | `accepted` or `removed` |
+  | `updated_at` | When the person decided this, in Unix milliseconds |
+  | `app` | Optional. An object with the application's own fields, such as the kind of connection |
+
+  - **Encrypt it** with AES-256-GCM, using `contact_records_key` and a new random 12-byte nonce each time. Authenticate the CloudKit record name as additional data, so that two records cannot be swapped.
+  - **Store** the nonce, ciphertext and tag as one bytes field. The record name is a random UUID. Nothing else describes the contact. New fields then never need a change to the CloudKit schema.
+  - **If two records name the same contact** for the same account, the one with the later `updated_at` counts.
+  - **Removing a contact** changes its record to `removed`. It does not delete the record, because the person's signature stays on the homeserver.
+  - [`CKSyncEngine`](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5) can do the sending, fetching and retries. Call its `fetchChanges` on a new phone and do not wait for its own schedule. One request holds [about 400 records](https://developer.apple.com/documentation/cloudkit/ckerror/code/limitexceeded).
+  - **Handle** a phone that is [not signed in to iCloud](https://developer.apple.com/documentation/cloudkit/ckaccountstatus) and an iCloud account with [no space left](https://developer.apple.com/documentation/cloudkit/ckerror/code/quotaexceeded). Chat goes on, and the app says that contacts are not being saved.
+  - **If the person deletes the app's iCloud data in Settings,** CloudKit reports [`userDeletedZone`](https://developer.apple.com/documentation/cloudkit/ckerror/code/userdeletedzone). Keep the records on the phone, and ask before saving them to iCloud again.
+  - **Before the first App Store release,** [deploy the CloudKit schema to production](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema). App Store builds can use only that environment.
+- **Keep test and production apart.** The debug and the production app use different access groups, CloudKit containers, homeservers and accounts. Do not build a way to move an account between them.
+- **Keep the Matrix device ID and the store on the phone.** Do not sync them, and leave them out of device backups (MVP §13.4).
 - The messaging key must allow signing without user interaction, because the Notification Service Extension renews tokens or signs in again in the background (did-root-auth §7.3, §7.12).
 - The messaging key is not the application approval key (did-root-auth §5).
-- Persist `account_id` separately from the current signer: it remains the original canonical signup DID when an authorized key replaces it. The OIDC subject and Matrix user stay unchanged, so existing connections stay unchanged. The original key has no residual access after removal; root delegation remains future work (did-root-auth D26).
+- Persist `account_id` separately from the current signer: it remains the original canonical signup DID when an authorized key replaces it. The OIDC subject and Matrix user stay unchanged, so existing connections stay unchanged. Save it when the account is created or recovered, and calculate the person's own short code from it, never from the Matrix profile (MVP §8.5). The original key has no residual access after removal; root delegation remains future work (did-root-auth D26).
 - The app and extension share one Matrix device and coordinate renewal through the core (MVP §4.3). The OIDC profile uses standard MAS refresh and atomically shares the returned access/refresh pair, including refresh-token rotation. Fresh sessions or reauthentication can still need background DID signing.
 - Initial cross-signing setup is supported. Surface reset unavailability and unexpected sign-in pages as distinct errors. Keep the consent decision inside the core ([MVP §13.5](../features/mvp/spec.md#135-approving-a-cross-signing-reset)).
 
@@ -43,15 +94,25 @@ In both `DeviceSigner` callbacks (`publicJwk` and `sign`), translate platform er
 
 An unrecognized exception escaping either callback also reaches the app as `.signerFailed`. After cancellation, wait for a new user action before prompting again. The [native bindings’ “Sign-in errors” section](../../packages/native.md#sign-in-errors) gives the result fields and kind names for both languages.
 
+### Account codes in the current bindings
+
+After signup or resume, use `try await chat.bootstrapCrossSigning()` to finish cross-signing as needed. Resume with complete keys and successful bootstrap schedule profile repair. Neither waits for publication. Keep chat open during an outage. Show the local account's code with `shortCode(did: chat.accountId())` even offline. A separate enrollment can restore a validated copy, but only the original signer can make a new statement. `try await chat.publishAccountKey()` is an explicit repair that reports failures. Never require it to open chat.
+
 ## 3. Connecting with an agent
 
-**Proposed** flow for the app's side, replacing the withdrawn pairing protocol:
+To add an agent, the app follows agent onboarding in `mpas-coordination-server` (`docs/features/agent-onboarding-api/spec.md` §2). The steps below are for any other invitation, from a person or from an agent that was set up some other way.
 
-1. "Add agent" creates a connection invitation and shows the setup instruction: the homeserver, the owner's Matrix user ID, and the connection invitation. For a new agent, production evaluates the agent’s DID at signup. Issuer-mode staging may supply a key-bound signup invitation. Returning agents use their existing enrollment. A connection invitation requests only a connection (MVP §14.1, did-root-auth §7.2, §12.1).
-2. The agent asks to connect. The app shows the request with the agent's user ID. The owner checks it against the user ID the agent reported in its own chat, then accepts.
-3. The owner verifies the agent with standard Matrix verification: preferably by scanning the QR code the agent shows, otherwise by comparing emoji ([agent-client research §9](../research/agent-client.md#9-verifying-the-owner)). A scan verifies the agent for the app, but the agent's side must still confirm the scan before it trusts the owner. How the agent obtains that confirmation is unresolved, and the app's flow may need a step for it.
-4. Until verification completes, the app shows the agent as unverified and sends it no control messages. If the agent's master key later changes, the app returns to that state until the owner verifies again (MVP §8.3).
-5. "Add agent" for an agent account that is already connected reuses the existing connection. An owner has at most one connection per agent account, and the agent adding a device does not create another (MVP §8.2).
+1. Call `try await chat.accountKey(user: sender)`. The core checks the statement, sender and live master and calculates the code from the checked issuer (MVP §8.5). It shows the sender's display name and, only after every check has passed, the whole short code.
+2. For `nil`, show the Matrix ID and say the account has no code. For an outage, show that verification is unavailable and retry. Even on first contact, `ChatError.ChangedIdentity` can mean the signed statement and live master disagree. Hide the code, discard the comparison and do not accept or sign. Start a fresh comparison only after the checks pass.
+3. When the person accepts, call `try await chat.acceptAccountKey(user: sender, did: shown.did, expected: shown.master)` with the snapshot shown. The core rechecks it before signing (MVP §8.3). The person can compare the code with one they got from the sender some other way, but does not have to.
+4. If the account's master key changes later, sending stops until the app has checked the new statement and the person has accepted the account again. If its dID has changed too, the app shows the old and the new code.
+5. An owner has at most one connection per agent account. The agent replacing its device does not create another (MVP §8.2).
+
+### Tagging someone
+
+The shared client can send tags. The member picker and reply behavior belong in the app. In a group, offer joined members from `roomMembers(roomId:)` when the author types @. Show the exact Matrix ID alongside any ambiguous name. Keep IDs with the selections, remove deleted selections, and include the original sender's ID on a reply. Pass the selected IDs to `try await chat.sendTextWithMentions(room: room, body: text, userIds: ids)`. Use `sendText(room:body:)` for ordinary text. Both return the sent event ID.
+
+A tag travels in `m.mentions.user_ids` inside the encrypted event. An agent wakes for its owner's messages and for explicit tags from other members in the owner's chats. A name in the body or a room-wide mention alone does not wake it. A tag grants no authority (CLI C-43).
 
 ### Rooms on the phone
 
@@ -65,11 +126,7 @@ For a staging build, produce the Swift wrapper and XCFramework together from the
 
 Sygnal holds the app's Apple push credentials and is run by the app's publisher (MVP §10.4). The app registers a standard Matrix pusher pointing at it.
 
-## 5. Control messages
+## 5. Open items for the iOS spec
 
-Application setup synchronization uses typed control messages between the app and its agents. Design notes are in [agent-client research §10](../research/agent-client.md#10-control-messages); the message types are defined by the consuming application (MVP §11).
-
-## 6. Open items for the iOS spec
-
-- **Initial signup:** on issuer-mode staging, display the prepared messaging DID so the operator can [issue a staging invitation for that phone](../../deploy/README.md#issue-a-staging-invitation-for-a-phone). Require an exact match between the invitation’s `sub` and that DID. Personal key registration with an admission service belongs to the deferred personal-client contract. For an agent in evaluation mode, use the [native bindings](../../packages/native.md) to wait for eligibility (MVP §14.1).
+- **Initial signup:** on issuer-mode staging, display the prepared messaging DID so the operator can [issue a staging invitation for that phone](../../deploy/README.md#issue-a-staging-invitation-for-a-phone). Require an exact match between the invitation’s `sub` and that DID. For a person in evaluation mode, register the key with the operator's admission service first. An agent registers itself with a setup token (§3).
 - **Server-side key backup:** the iOS app and the agent do not enable it in the MVP (MVP §5, did-root-auth D7). The iOS spec decides whether that changes.

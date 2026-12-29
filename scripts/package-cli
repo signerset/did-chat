@@ -26,7 +26,9 @@ if not target.is_absolute(): target=ROOT/target
 binary=target/'release/key-chat'
 subprocess.run([str(binary),'--help'],check=True)
 package=out/'package';shutil.copytree(ROOT/'cli/npm',package)
-shutil.copy2(ROOT/'cli/SKILL.md',package/'SKILL.md')
+for guide in cli_licenses.GUIDES:
+    (package / guide).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / 'cli' / guide, package / guide)
 materials = cli_licenses.generate()
 for relative, data in materials.items():
     for destination in (out, package):

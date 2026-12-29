@@ -158,7 +158,12 @@ impl Login {
             .await?;
         Ok(service_document(response).await?)
     }
-    pub(crate) async fn current(&self, account: &str, rejected: Option<i64>) -> Result<Session> {
+    pub(crate) async fn current(
+        &self,
+        account: &str,
+        rejected: Option<i64>,
+        margin: i64,
+    ) -> Result<Session> {
         // OS releases this per-store lock on process death, including between rotation and persistence.
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -189,6 +194,18 @@ impl Login {
                 generation INTEGER NOT NULL)",
         )
         .map_err(|_| Error::Storage)?;
+        // Upgrades can have a valid token for a device whose public keys
+        // disappeared before this client learned to check them. Migrate once,
+        // atomically, under oauth.lock, so even those sessions are checked.
+        if !db
+            .table_exists(None, "device_publication")
+            .map_err(|_| Error::Storage)?
+        {
+            db.execute_batch("BEGIN IMMEDIATE;
+                CREATE TABLE device_publication(id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
+                INSERT INTO device_publication SELECT singleton,generation FROM oauth_session;
+                COMMIT;").map_err(|_| Error::Storage)?;
+        }
         let prev = db
             .query_row(
                 "SELECT issuer, account, user_id, device_id, access, refresh, expires, generation
@@ -218,7 +235,7 @@ impl Login {
             _ => return Err(Error::Discovery),
         };
         if let Some(v) = &previous
-            && v.expires > now()? + 15
+            && v.expires > now()? + margin
             && rejected != Some(v.generation)
         {
             return Ok(previous.unwrap());
@@ -276,6 +293,13 @@ impl Login {
             deadline.check()?;
         }
         let data = self.fresh(account, &device).await?;
+        // Persist the obligation before the new session. A kill during
+        // publication must not make a cached token skip the check on restart.
+        db.execute(
+            "INSERT OR REPLACE INTO device_publication VALUES(1,?1)",
+            [previous.as_ref().map_or(1, |s| s.generation + 1)],
+        )
+        .map_err(|_| Error::Storage)?;
         self.save_tokens(db, account, &device, previous.as_ref(), data)
             .await
     }

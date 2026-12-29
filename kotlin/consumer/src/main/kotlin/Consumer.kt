@@ -9,6 +9,9 @@ import org.didchat.core.DeviceSignerException
 import org.didchat.core.Messenger
 import org.didchat.core.discover
 
+suspend fun sendTagged(chat: Messenger, room: String, body: String, ids: List<String>): String =
+    chat.sendTextWithMentions(room, body, ids)
+
 suspend fun openStored(config: ConnectionSettings, signer: DeviceSigner, account: String): Messenger =
     discover(config, signer).resume(account)
 
@@ -29,6 +32,15 @@ private class ProbeSigner(
 }
 
 fun main() = runBlocking {
+    System.getenv("DID_CHAT_CODE_VECTORS")?.let { path ->
+        val lines = File(path).readLines()
+        check(lines.size == 1002)
+        for (line in lines) {
+            val (did, expected) = line.split(" ")
+            check(org.didchat.core.shortCode(did) == expected)
+        }
+        println("Kotlin matched both fixed codes and 1,000 random public identifiers")
+    }
     val signer = ProbeSigner()
     val config = ConnectionSettings(System.getenv("DID_CHAT_ERROR_FIXTURE"), "org.oma3.chat",
         System.getenv("DID_CHAT_ERROR_STORE"), File(System.getenv("DID_CHAT_ERROR_CA")).readBytes(), null, null)
@@ -54,7 +66,7 @@ fun main() = runBlocking {
     )
     for ((failingSigner, expected) in failures) {
         try {
-            discover(config, failingSigner).signUpWhenAdmitted(null, null)
+            discover(config, failingSigner).signUp(null, null, null)
             error("accepted a failed signer")
         } catch (e: ChatException.SignIn) {
             check(e.kind == expected && e.httpStatus == null && e.retryAfterSeconds == null && e.code == null)

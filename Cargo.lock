@@ -982,6 +982,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "did-login-client",
+ "did-sig",
  "ed25519-dalek 2.2.0",
  "html5ever",
  "matrix-sdk",
@@ -990,6 +991,7 @@ dependencies = [
  "rand 0.8.8",
  "reqwest",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -1004,8 +1006,13 @@ name = "did-chat-ffi"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "did-chat-core",
  "did-login-client",
+ "ed25519-dalek 2.2.0",
+ "p256",
+ "rand 0.8.8",
+ "rusqlite",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -2073,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "key-chat"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2082,6 +2089,7 @@ dependencies = [
  "did-login-client",
  "did-sig",
  "ed25519-dalek 2.2.0",
+ "futures-util",
  "rand 0.8.8",
  "rusqlite",
  "serde",

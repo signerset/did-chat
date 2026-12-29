@@ -41,14 +41,16 @@ _key_chat_sources() {
 }
 
 # Use the same offline Linux installation test before and after publication.
-# The container sees only the build output, skill and archive, all read-only.
+# The container sees only the build output, guides and archive, all read-only.
 check_key_chat_install() (
   set -euo pipefail
   _key_chat_docker
   docker run --rm -i --platform linux/amd64 --network none \
     --mount "type=bind,src=$1,dst=/input/key-chat.tgz,readonly" \
     --mount "type=bind,src=$out,dst=/expected,readonly" \
+    --mount "type=bind,src=$PWD/cli/skills,dst=/input/skills,readonly" \
     --mount "type=bind,src=$PWD/cli/SKILL.md,dst=/input/SKILL.md,readonly" \
+    --mount "type=bind,src=$PWD/cli/TROUBLESHOOTING.md,dst=/input/TROUBLESHOOTING.md,readonly" \
     node:22-bookworm@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31 \
     bash -s -- "$version" <<'LINUX'
 set -euo pipefail
@@ -56,7 +58,9 @@ test "$(uname -sm)" = "Linux x86_64"
 npm install --offline --ignore-scripts --prefix /tmp/install /input/key-chat.tgz
 package=/tmp/install/node_modules/@oma3/key-chat
 chat=/tmp/install/node_modules/.bin/key-chat
+cmp /input/skills/key-chat-wake/SKILL.md "$package/skills/key-chat-wake/SKILL.md"
 cmp /input/SKILL.md "$package/SKILL.md"
+cmp /input/TROUBLESHOOTING.md "$package/TROUBLESHOOTING.md"
 for item in LICENSE THIRD_PARTY_NOTICES.txt RUST-COPYRIGHT.html MPL-SOURCES; do
   diff -r "/expected/$item" "$package/$item"
 done
