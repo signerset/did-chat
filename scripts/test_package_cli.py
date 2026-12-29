@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import re
 import runpy
 import select
 import shutil
@@ -17,6 +18,9 @@ import tempfile
 import unittest
 from pathlib import Path
 import cli_licenses
+
+CLI = Path(__file__).resolve().parents[1] / 'cli'
+GUIDES = ('SKILL.md', 'skills/key-chat-wake/SKILL.md', 'TROUBLESHOOTING.md')
 
 source = Path(__file__).with_name('package-cli').read_text()
 function = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == 'clean_revision')
@@ -64,6 +68,41 @@ class SourceGuardTests(unittest.TestCase):
 @unittest.skipUnless(platform.system() == 'Linux' and platform.machine() == 'x86_64'
                      and shutil.which('node'), 'launcher requires Linux x86_64 with Node.js')
 class LauncherTests(unittest.TestCase):
+    def test_prepack_requires_every_guide(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary)
+            binary = package / 'bin/key-chat'
+            binary.parent.mkdir()
+            shutil.copy2('/bin/true', binary)  # Real Linux ELF for the non-executing verifier.
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            (package / 'SHA256SUMS').write_text(digest + '  bin/key-chat\n')
+            archive = package / 'MPL-SOURCES/fixture.crate'
+            archive.parent.mkdir()
+            archive.write_bytes(b'source')
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (package / 'THIRD_PARTY_NOTICES.txt').write_text(
+                f'  Source MPL-SOURCES/fixture.crate  SHA-256 {digest}\n')
+            for name in ['LICENSE', 'RUST-COPYRIGHT.html']:
+                (package / name).write_text('fixture')
+            shutil.copy2(CLI / 'npm/verify.cjs', package)
+            for guide in GUIDES:
+                (package / guide).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(CLI / guide, package / guide)
+            command = ['node', 'verify.cjs']
+            subprocess.run(command, cwd=package, check=True)
+            for guide in GUIDES:
+                with self.subTest(guide=guide):
+                    path = package / guide
+                    path.unlink()
+                    for state in ['missing', 'empty']:
+                        with self.subTest(state=state):
+                            if state == 'empty':
+                                path.touch()
+                            result = subprocess.run(command, cwd=package, capture_output=True)
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn(guide.encode(), result.stderr)
+                    shutil.copy2(CLI / guide, path)
+
     def test_stop_reaches_native_listener_and_tampering_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:
             package = Path(temporary)
@@ -140,14 +179,34 @@ class LicenseTests(unittest.TestCase):
                 cli_licenses.generate()
 
 class RepackagingTests(unittest.TestCase):
+    def assert_installed_guides(self, installed):
+        # P5-34. Resolve paths from each installed file, including the nested
+        # wake skill, and check fragments against the simple Markdown headings.
+        guides = {(installed / name).resolve() for name in GUIDES}
+        for name in GUIDES:
+            path = (installed / name).resolve()
+            self.assertEqual(path.read_bytes(), (CLI / name).read_bytes())
+            links = set()
+            for href in re.findall(r'\]\(([^)]+)\)', path.read_text()):
+                relative, _, fragment = href.partition('#')
+                target = (path.parent / relative).resolve() if relative else path
+                self.assertIn(target, guides, href)
+                links.add(target)
+                if fragment:
+                    headings = re.findall(r'^#+ (.+)$', target.read_text(), re.M)
+                    anchors = {re.sub(r'[^\w -]', '', h.lower()).replace(' ', '-') for h in headings}
+                    self.assertIn(fragment, anchors, href)
+            self.assertTrue(guides - {path} <= links, f'{name} must link to both other guides')
+
     @unittest.skipUnless(shutil.which('npm'), 'npm required for tarball regression')
     def test_old_then_new_package_leaves_only_exact_new_artifact(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'chat'
             (root / 'scripts').mkdir(parents=True)
             (root / 'cli').mkdir()
-            skill = Path(__file__).resolve().parents[1].joinpath('cli/SKILL.md').read_text()
-            (root / 'cli/SKILL.md').write_text(skill)
+            for guide in GUIDES:
+                (root / 'cli' / guide).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(CLI / guide, root / 'cli' / guide)
             license_text = Path(__file__).resolve().parents[1].joinpath('LICENSE').read_text()
             (root / 'LICENSE').write_text(license_text)
             (root / 'deploy').mkdir()
@@ -168,7 +227,10 @@ class RepackagingTests(unittest.TestCase):
             package = root / 'cli/npm/package.json'
             release = root / '.local/cli-release'
             materials = {'LICENSE': license_text.encode(), 'THIRD_PARTY_NOTICES.txt': b'notices',
-                         'RUST-COPYRIGHT.html': b'rust', 'MPL-SOURCES/fixture.crate': b'source'}
+                         'RUST-COPYRIGHT.html': b'rust'}
+            for line in (CLI / 'licenses/reviewed.txt').read_text().splitlines():
+                if 'MPL-2.0' in line:
+                    materials[f'MPL-SOURCES/{line.split()[0]}.crate'] = b'source'
             with patch.dict(os.environ, {'CARGO_TARGET_DIR': str(root / 'target')}), \
                  patch.object(cli_licenses, 'generate', return_value=materials), \
                  patch('platform.system', return_value='Linux'), \
@@ -210,7 +272,25 @@ class RepackagingTests(unittest.TestCase):
                           str(release / filename)], check=True, stdout=subprocess.DEVNULL)
                 self.assertTrue((prefix / 'node_modules/.bin/key-chat').exists())
                 self.assertFalse((prefix / 'node_modules/.bin/did-chat').exists())
-                self.assertEqual((prefix / 'node_modules/@oma3/key-chat/SKILL.md').read_text(), skill)
+                installed = prefix / 'node_modules/@oma3/key-chat'
+                self.assert_installed_guides(installed)
+                with patch.object(cli_licenses, 'ROOT', root):
+                    for guide in GUIDES:
+                        reviewed = root / 'cli' / guide
+                        reviewed.write_text('changed since packing')
+                        with self.subTest(guide=guide), self.assertRaisesRegex(ValueError, 'Incorrect packaged guide'):
+                            cli_licenses.verify_tarball(release / filename, materials)
+                        shutil.copy2(CLI / guide, reviewed)
+                expected = set(re.findall(r'^package/\S+$', (CLI / 'RELEASING.md').read_text(), re.M))
+                with tarfile.open(release / filename) as tar:
+                    self.assertEqual(set(tar.getnames()), expected)
+                    incomplete = root / 'missing-guide.tgz'
+                    with tarfile.open(incomplete, 'w:gz') as bad:
+                        for entry in tar.getmembers():
+                            if entry.name != 'package/TROUBLESHOOTING.md':
+                                bad.addfile(entry, tar.extractfile(entry))
+                with self.assertRaisesRegex(ValueError, 'missing release files.*TROUBLESHOOTING'):
+                    cli_licenses.verify_tarball(incomplete, materials)
                 self.assertEqual((prefix / 'node_modules/@oma3/key-chat/LICENSE').read_text(), license_text)
                 self.assertEqual((release / 'LICENSE').read_text(), license_text)
                 for name, data in materials.items():

@@ -1,8 +1,7 @@
 //! Native bindings for the shared Rust client. The host owns each signing key.
 use async_trait::async_trait;
 use did_chat_core::{
-    CancellationToken, Chat, Login, SignInFailure, SignInFailureKind, TrustSettings,
-    VerificationAction,
+    Chat, Login, SignInFailure, SignInFailureKind, TrustSettings, VerificationAction,
 };
 use did_login_client::{PlatformSignature, Signer, SignerError, Transport};
 use serde_json::Value;
@@ -58,10 +57,6 @@ pub enum ChatError {
     },
     #[error("Joined room with confirmed encryption required")]
     RoomEncryptionRequired,
-    #[error("initial signup deadline expired")]
-    SignupTimedOut,
-    #[error("initial signup cancelled")]
-    SignupCancelled,
 }
 fn retry_delay_seconds(delay: Option<std::time::Duration>) -> Option<u64> {
     delay.map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)))
@@ -106,6 +101,7 @@ impl From<did_chat_core::Error> for ChatError {
             Error::RoomCreationUncertain {
                 http_status,
                 matrix_code,
+                ..
             } => Self::RoomCreationUncertain {
                 http_status,
                 matrix_code,
@@ -120,9 +116,7 @@ impl From<did_chat_core::Error> for ChatError {
             Error::RoomEncryptionRequired => Self::RoomEncryptionRequired,
             Error::ResetUnavailable => Self::ResetUnavailable,
             Error::UnexpectedPage => Self::UnexpectedPage,
-            Error::VerifiedUserChangedIdentity => Self::ChangedIdentity,
-            Error::SignupTimedOut => Self::SignupTimedOut,
-            Error::SignupCancelled => Self::SignupCancelled,
+            Error::VerifiedUserChangedIdentity | Error::DeviceKeysChanged => Self::ChangedIdentity,
             Error::Invalid => Self::Matrix {
                 reason: value.to_string(),
             },
@@ -201,7 +195,6 @@ pub struct ConnectionSettings {
 pub struct DeviceLogin {
     login: Mutex<Option<Login>>,
     did: String,
-    signup_cancellation: CancellationToken,
 }
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn discover(
@@ -228,7 +221,6 @@ pub async fn discover(
     Ok(Arc::new(DeviceLogin {
         did: login.did().to_owned(),
         login: Mutex::new(Some(login)),
-        signup_cancellation: CancellationToken::new(),
     }))
 }
 impl DeviceLogin {
@@ -260,26 +252,6 @@ impl DeviceLogin {
                 .await
                 .map_err(ChatError::from_login)?,
         ))
-    }
-    pub async fn sign_up_when_admitted(
-        &self,
-        username: Option<String>,
-        label: Option<String>,
-    ) -> Result<Arc<Messenger>, ChatError> {
-        Ok(Messenger::new(
-            self.take()
-                .await?
-                .sign_up_when_admitted(
-                    username.as_deref(),
-                    label.as_deref(),
-                    &self.signup_cancellation,
-                )
-                .await
-                .map_err(ChatError::from_login)?,
-        ))
-    }
-    pub fn cancel_signup(&self) {
-        self.signup_cancellation.cancel();
     }
     pub async fn resume(&self, account: String) -> Result<Arc<Messenger>, ChatError> {
         Ok(Messenger::new(
@@ -393,6 +365,22 @@ pub enum VerificationStep {
     ConfirmMatchingEmoji,
     Cancel,
 }
+#[derive(uniffi::Record)]
+pub struct AccountKey {
+    pub did: String,
+    pub master: String,
+    pub code: String,
+}
+impl From<did_chat_core::onboarding::AccountKey> for AccountKey {
+    fn from(k: did_chat_core::onboarding::AccountKey) -> Self {
+        Self {
+            did: k.did,
+            master: k.master,
+            code: k.code,
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct Messenger {
     chat: Chat,
@@ -465,6 +453,38 @@ impl Messenger {
     pub async fn remove_key(&self, did: String) -> Result<(), ChatError> {
         Ok(self.chat.remove_key(&did).await?)
     }
+    pub async fn invitation_sender(&self, room_id: String) -> Result<String, ChatError> {
+        Ok(self.chat.invitation_sender(&room_id).await?)
+    }
+    pub async fn master_public_key(&self, user: String) -> Result<String, ChatError> {
+        Ok(self.chat.master_public_key(&user).await?)
+    }
+    pub async fn check_account_key(
+        &self,
+        user: String,
+        did: String,
+    ) -> Result<Option<String>, ChatError> {
+        Ok(self.chat.check_account_key(&user, &did).await?)
+    }
+    /// Explicit repair with a result. Resume and bootstrap schedule their own
+    /// repair. Use account_id and short_code for the local code, even offline.
+    pub async fn publish_account_key(&self) -> Result<AccountKey, ChatError> {
+        Ok(self.chat.publish_account_key().await?.into())
+    }
+    /// Display a peer code only from a checked result. Preserve the full
+    /// snapshot for accept_account_key. Treat a changed master separately from an outage.
+    pub async fn account_key(&self, user: String) -> Result<Option<AccountKey>, ChatError> {
+        Ok(self.chat.account_key(&user).await?.map(Into::into))
+    }
+    /// Only after user acceptance. Recheck the complete displayed snapshot.
+    pub async fn accept_account_key(
+        &self,
+        user: String,
+        did: String,
+        expected: String,
+    ) -> Result<(), ChatError> {
+        Ok(self.chat.accept_account_key(&user, &did, &expected).await?)
+    }
     pub async fn bootstrap_cross_signing(&self) -> Result<(), ChatError> {
         Ok(self.chat.bootstrap_cross_signing().await?)
     }
@@ -525,6 +545,22 @@ impl Messenger {
     }
     pub async fn room_membership(&self, room_id: String) -> Result<RoomMembership, ChatError> {
         Ok(self.chat.room_membership(&room_id).await?.into())
+    }
+    pub async fn send_text_with_mentions(
+        &self,
+        room: String,
+        body: String,
+        user_ids: Vec<String>,
+    ) -> Result<String, ChatError> {
+        let users = user_ids
+            .into_iter()
+            .map(|id| id.parse().map_err(|_| did_chat_core::Error::Invalid))
+            .collect::<did_chat_core::Result<Vec<_>>>()?;
+        let mentions = did_chat_core::Mentions::with_user_ids(users);
+        Ok(self
+            .chat
+            .send_text_with_mentions(&room, &body, mentions)
+            .await?)
     }
     pub async fn send_text(&self, room: String, body: String) -> Result<String, ChatError> {
         Ok(self.chat.send_text(&room, &body).await?)
@@ -736,3 +772,11 @@ mod tests {
         }
     }
 }
+
+#[uniffi::export]
+pub fn short_code(did: String) -> String {
+    did_chat_core::onboarding::short_code(&did)
+}
+
+#[cfg(test)]
+mod reauthorization;

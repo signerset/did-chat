@@ -8,7 +8,7 @@ if (bytes.subarray(0,4).toString('hex') !== '7f454c46' || bytes[4] !== 2 || byte
 if (!(statSync(binary).mode & 0o111)) throw new Error('Binary must be executable');
 const expected = readFileSync(join(__dirname, 'SHA256SUMS'), 'utf8').trim().split(/\s+/)[0];
 if (createHash('sha256').update(bytes).digest('hex') !== expected) throw new Error('Checksum mismatch');
-for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.txt', 'RUST-COPYRIGHT.html']) {
+for (const file of ['SKILL.md', 'TROUBLESHOOTING.md', 'skills/key-chat-wake/SKILL.md', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'RUST-COPYRIGHT.html']) {
   if (!readFileSync(join(__dirname, file)).length) throw new Error('Missing ' + file);
 }
 const notices = readFileSync(join(__dirname, 'THIRD_PARTY_NOTICES.txt'), 'utf8');

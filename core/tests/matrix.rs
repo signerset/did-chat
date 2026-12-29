@@ -1,6 +1,4 @@
-use did_chat_core::{
-    CancellationToken, Chat, Error, Login, TrustSettings, VerificationAction, VerificationStatus,
-};
+use did_chat_core::{Chat, Error, Login, TrustSettings, VerificationAction, VerificationStatus};
 use did_login_client::{PlatformSignature, Signer, Transport};
 #[path = "support/signer.rs"]
 mod signer;
@@ -28,12 +26,25 @@ async fn discover(
     signer: Arc<dyn Signer>,
     settings: TrustSettings,
 ) -> TestResult<Login> {
+    discover_at(dir, signer, settings, None).await
+}
+
+async fn discover_at(
+    dir: PathBuf,
+    signer: Arc<dyn Signer>,
+    settings: TrustSettings,
+    proxy: Option<u16>,
+) -> TestResult<Login> {
     let site = env::var("CHAT_TEST_SITE")?;
     let addr = format!("127.0.0.1:{}", env::var("CHAT_TEST_PORT")?).parse()?;
     let mut transport = Transport::default();
     transport.add_ca(&fs::read(env::var("CHAT_TEST_CA")?)?)?;
     for prefix in ["matrix", "op", "mas"] {
-        transport.resolve(format!("{prefix}.{site}"), addr);
+        let target = match (prefix, proxy) {
+            ("matrix", Some(port)) => format!("127.0.0.1:{port}").parse()?,
+            _ => addr,
+        };
+        transport.resolve(format!("{prefix}.{site}"), target);
     }
     Ok(Login::discover(
         &format!("https://matrix.{site}"),
@@ -46,12 +57,10 @@ async fn discover(
     .await?)
 }
 
-// Hold the platform's authorization signature after real provider admission.
-// Capture only signup nonces so the test can check that every retry was freshly signed.
+// Record each freshly signed request across explicit attempts.
 struct SetupSigner {
     key: Arc<dyn Signer>,
     nonces: std::sync::Mutex<Vec<String>>,
-    authorizing: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -65,13 +74,6 @@ impl Signer for SetupSigner {
         message: &[u8],
     ) -> Result<PlatformSignature, did_login_client::SignerError> {
         let input = std::str::from_utf8(message).unwrap();
-        if input
-            .lines()
-            .any(|line| line == r#""@path": /did-root-auth/v1/authorize"#)
-        {
-            self.authorizing.notify_one();
-            return std::future::pending().await;
-        }
         if input
             .lines()
             .any(|line| line == r#""@path": /did-root-auth/v1/register"#)
@@ -102,32 +104,43 @@ async fn wait_for_signal(path: &Path) -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "H1 real signed signup, decision fixture and Matrix sign-in"]
-async fn agent_setup_retries_cancels_and_resumes() -> TestResult {
+async fn signup_requires_an_explicit_fresh_attempt() -> TestResult {
     let root = PathBuf::from(env::var("CHAT_TEST_STORE")?);
     let signals = root.parent().unwrap().join("signals");
     let dir = root.join("setup-agent");
     let signer = Arc::new(SetupSigner {
         key: private(&dir, false)?,
         nonces: Default::default(),
-        authorizing: Default::default(),
     });
-    let applicant = discover(dir, signer.clone(), TrustSettings::default()).await?;
-    let account = applicant.did().to_owned();
-    let cancel = CancellationToken::new();
+    let attempt = async || -> TestResult<did_chat_core::Result<Chat>> {
+        let login = discover(dir.clone(), signer.clone(), TrustSettings::default()).await?;
+        Ok(tokio::time::timeout(Duration::from_secs(10), login.sign_up(None, None, None)).await?)
+    };
     fs::write(signals.join("deny"), [])?;
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move { applicant.sign_up_when_admitted(None, None, &cancel).await }
-    });
-    wait_for_signal(&signals.join("denied")).await?;
-    fs::write(signals.join("offline"), [])?;
+    assert!(matches!(
+        attempt().await?,
+        Err(Error::SignIn(did_login_client::Error::SignupClosed { .. }))
+    ));
+    assert!(signals.join("denied").exists());
+    assert_eq!(signer.nonces.lock().unwrap().len(), 1);
     fs::remove_file(signals.join("deny"))?;
-    wait_for_signal(&signals.join("unavailable")).await?;
+    fs::write(signals.join("offline"), [])?;
+    assert!(matches!(
+        attempt().await?,
+        Err(Error::SignIn(
+            did_login_client::Error::UpstreamUnavailable { .. }
+        ))
+    ));
+    assert!(signals.join("unavailable").exists());
+    assert_eq!(signer.nonces.lock().unwrap().len(), 2);
     fs::remove_file(signals.join("offline"))?;
-    tokio::time::timeout(Duration::from_secs(20), signer.authorizing.notified()).await?;
+    let admitted = attempt().await??;
+    let account = admitted.account_id().to_owned();
+    let user = admitted.user_id().to_owned();
+    drop(admitted);
     {
         let nonces = signer.nonces.lock().unwrap();
-        assert!(nonces.len() >= 3);
+        assert_eq!(nonces.len(), 3);
         assert_eq!(
             nonces
                 .iter()
@@ -136,12 +149,6 @@ async fn agent_setup_retries_cancels_and_resumes() -> TestResult {
             nonces.len()
         );
     }
-    cancel.cancel();
-    let result = tokio::time::timeout(Duration::from_secs(2), task)
-        .await
-        .map_err(|_| "signup cancellation did not interrupt the pending Matrix signer")??;
-    assert!(matches!(result, Err(Error::SignupCancelled)));
-
     // Admission already succeeded. Resume with the original key while new signup is unavailable.
     fs::remove_file(signals.join("unavailable"))?;
     fs::write(signals.join("offline"), [])?;
@@ -150,6 +157,7 @@ async fn agent_setup_retries_cancels_and_resumes() -> TestResult {
     let chat = returning.resume(account.clone()).await?;
     chat.sync_once(1).await?;
     assert_eq!(chat.account_id(), account);
+    assert_eq!(chat.user_id(), user);
     assert!(
         !signals.join("unavailable").exists(),
         "resume consulted the evaluator"
@@ -159,7 +167,7 @@ async fn agent_setup_retries_cancels_and_resumes() -> TestResult {
     let replacement = next.enroll(account.clone(), &code).await?;
     replacement.remove_key(&account).await?;
     assert!(matches!(
-        login("setup-agent", false).await?.sign_up_when_admitted(None, None, &CancellationToken::new()).await,
+        login("setup-agent", false).await?.sign_up(None, None, None).await,
         Err(Error::SignIn(did_login_client::Error::Http(failure))) if failure.kind == did_login_client::FailureKind::Refused && failure.http_status == Some(409) && failure.code.as_deref() == Some("account_id_reserved")
     ));
     assert_eq!(replacement.user_id(), chat.user_id());
@@ -592,7 +600,7 @@ async fn returning_users_during_admission() -> TestResult {
     let signals = root.parent().unwrap().join("signals");
     let sender = login("sender", false)
         .await?
-        .sign_up_when_admitted(None, None, &CancellationToken::new())
+        .sign_up(None, None, None)
         .await?;
     let peer = login("peer", true).await?.sign_up(None, None, None).await?;
     sender.bootstrap_cross_signing().await?;
@@ -936,25 +944,91 @@ async fn peer_identity_continuity() -> TestResult {
     } else {
         "restored-peer"
     };
-    let b = login(name, false).await?.resume(peer).await?;
-    b.bootstrap_cross_signing().await?;
+    let b = login(name, false)
+        .await?
+        .resume_session(peer.clone())
+        .await?;
+    b.ensure_cross_signing().await?;
     ready_for_sync(&[&a, &b]).await?;
     if stage == "restored" {
+        // This enrollment made a new master but cannot sign for the
+        // original account. Simulate the signup signer coming back online.
+        assert!(b.publish_account_key().await.is_err());
+        assert!(a.account_key(b.user_id()).await?.is_none());
+        let master = b.master_public_key(b.user_id()).await?;
+        let seed: [u8; 32] = fs::read(root.join("peer/software-signer"))?
+            .try_into()
+            .unwrap();
+        let binding = fixture_statement(
+            &ed25519_dalek::SigningKey::from_bytes(&seed),
+            &peer,
+            b.user_id(),
+            &master,
+        );
+        let (http, url, access) = profile_access(name, b.user_id())?;
+        // A different enrollment has neither the signup key nor its cached
+        // statement yet. Even a valid statement made by that enrollment
+        // cannot change the account identity.
+        let other_seed: [u8; 32] = fs::read(root.join(name).join("software-signer"))?
+            .try_into()
+            .unwrap();
+        let other_signer = ed25519_dalek::SigningKey::from_bytes(&other_seed);
+        let other_did = did_sig::PublicKey::Ed25519(other_signer.verifying_key()).canonical_did();
+        assert_ne!(peer, other_did);
+        let foreign = fixture_statement(&other_signer, &other_did, b.user_id(), &master);
+        let replace_profile = |value: &str| {
+            http.put(&url)
+                .bearer_auth(&access)
+                .json(&serde_json::json!({"org.oma3.chat.account_key":value}))
+        };
+        replace_profile(&foreign).send().await?.error_for_status()?;
+        assert!(b.account_key(b.user_id()).await?.is_none());
+        assert!(b.publish_account_key().await.is_err());
+        assert_eq!(b.account_id(), peer);
+        assert_eq!(
+            did_chat_core::onboarding::short_code(b.account_id()),
+            did_chat_core::onboarding::short_code(&peer)
+        );
+        replace_profile(&binding).send().await?.error_for_status()?;
+        assert_eq!(b.publish_account_key().await?.did, peer);
+        replace_profile(&foreign).send().await?.error_for_status()?;
+        assert!(b.account_key(b.user_id()).await?.is_none());
+        assert_eq!(b.publish_account_key().await?.did, peer);
+        assert_eq!(a.account_key(b.user_id()).await?.unwrap().did, peer);
+        http.delete(&url)
+            .bearer_auth(&access)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(b.publish_account_key().await?.did, peer);
+    } else {
+        b.publish_account_key().await?;
+    }
+    let shown = a.account_key(b.user_id()).await?.unwrap();
+    let original = root.join("checked-account.json");
+    if stage == "verify" {
+        fs::write(&original, serde_json::to_vec(&(&shown.did, &shown.master))?)?;
+        assert_eq!(shown.did, b.account_id());
+    }
+    if stage == "restored" {
+        let (did, master): (String, String) = serde_json::from_slice(&fs::read(original)?)?;
+        assert_ne!(shown.master, master);
+        assert_eq!(shown.did, did);
+        assert!(
+            a.accept_account_key(b.user_id(), &did, &master)
+                .await
+                .is_err()
+        );
         let changed = a.trust(b.user_id(), b.device_id()).await?;
         assert!(changed.identity_changed && !changed.verified_account);
         assert!(matches!(
             a.send_text(&room, "withheld").await,
             Err(Error::VerifiedUserChangedIdentity)
         ));
-        a.withdraw_account_verification(b.user_id()).await?;
     }
-    if stage == "restored" {
-        // This enrolled device establishes its own Olm session after the restore.
-        Box::pin(verify_pair(&a, &b, false, false, true)).await?;
-        ready_for_sync(&[&a, &b]).await?;
-    } else {
-        Box::pin(interactive(&a, &b, false, false)).await?;
-    }
+    a.accept_account_key(b.user_id(), &shown.did, &shown.master)
+        .await?;
+    ready_for_sync(&[&a, &b]).await?;
     assert!(a.trust(b.user_id(), b.device_id()).await?.verified_account);
     if stage == "restored" {
         let mut events = b.subscribe();
@@ -1216,4 +1290,335 @@ async fn two_phone_room() -> TestResult {
     ));
     b.leave(&room).await?;
     Ok(())
+}
+
+// P5-54. The invitee has not even synced the invitation at send time.
+// No post-join traffic from the inviter can repair a missing session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real local MAS/Synapse stack"]
+async fn invited_peer_reads_offline_greeting() -> TestResult {
+    let sender = login("early-sender", false)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    let peer = login("early-peer", true)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    cycle(&[&sender, &peer]).await?;
+    sender.bootstrap_cross_signing().await?;
+    peer.bootstrap_cross_signing().await?;
+    ready_for_sync(&[&sender, &peer]).await?;
+    let room = sender.create_dm_once(peer.user_id(), "early").await?;
+    sender.sync_once(0).await?;
+    assert!(
+        sender
+            .room_members(&room)
+            .await?
+            .iter()
+            .any(|m| m.user_id == peer.user_id()
+                && m.membership == did_chat_core::RoomMembership::Invited)
+    );
+    let event = sender.send_text(&room, "early greeting").await?;
+    drop(sender);
+    ready_for_sync(&[&peer]).await?;
+    peer.join(&room).await?;
+    for _ in 0..10 {
+        peer.sync_once(250).await?;
+        let page = peer.room_history(&room, None, 50).await?;
+        if page.entries.iter().any(|e| {
+            e.event_id == event
+                && e.body.as_deref() == Some("early greeting")
+                && e.decryption_issue.is_none()
+        }) {
+            return Ok(());
+        }
+    }
+    Err("invited peer could not decrypt the offline greeting".into())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real local MAS/Synapse stack"]
+async fn der_statement_roundtrip() -> TestResult {
+    let observer = login("observer-der", false)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    observer.bootstrap_cross_signing().await?;
+    for (name, ec) in [("der", true), ("ed", false)] {
+        let chat = login(name, ec).await?.sign_up(None, None, None).await?;
+        chat.ensure_cross_signing().await?;
+        let key = chat.publish_account_key().await?;
+        assert_eq!(key.did, chat.account_id());
+        assert_eq!(chat.account_key(chat.user_id()).await?, Some(key.clone()));
+        let db_path = PathBuf::from(env::var("CHAT_TEST_STORE")?)
+            .join(name)
+            .join("core.sqlite");
+        let db = rusqlite::Connection::open(db_path)?;
+        let saved = || {
+            db.query_row("SELECT jws FROM account_statement", [], |r| {
+                r.get::<_, String>(0)
+            })
+        };
+        let original = saved()?;
+        let (http, url, access) = profile_access(name, chat.user_id())?;
+        let field = "org.oma3.chat.account_key";
+        // P1-21. A valid signature over this exact user and master is not
+        // evidence that the issuer is our own signup identity.
+        let other = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+        let issuer = did_sig::PublicKey::Ed25519(other.verifying_key()).canonical_did();
+        let unrelated = fixture_statement(&other, &issuer, chat.user_id(), &key.master);
+        assert!(did_chat_core::onboarding::check_statement(
+            &issuer,
+            chat.user_id(),
+            &key.master,
+            &unrelated
+        ));
+        http.put(&url)
+            .bearer_auth(&access)
+            .json(&serde_json::json!({(field):unrelated}))
+            .send()
+            .await?
+            .error_for_status()?;
+        assert!(chat.account_key(chat.user_id()).await?.is_none());
+        assert_eq!(chat.publish_account_key().await?, key);
+        assert_eq!(saved()?, original);
+        assert_eq!(
+            observer.account_key(chat.user_id()).await?,
+            Some(key.clone())
+        );
+        // A previously poisoned local row must also fail validation.
+        db.execute("UPDATE account_statement SET jws=?1", [&unrelated])?;
+        http.delete(&url)
+            .bearer_auth(&access)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert!(chat.account_key(chat.user_id()).await?.is_none());
+        assert!(
+            observer
+                .accept_account_key(chat.user_id(), &key.did, &key.master)
+                .await
+                .is_err()
+        );
+        assert!(
+            !observer
+                .trust(chat.user_id(), chat.device_id())
+                .await?
+                .verified_account
+        );
+        // Both stores now claim the wrong issuer across a restart.
+        http.put(&url)
+            .bearer_auth(&access)
+            .json(&serde_json::json!({(field):unrelated}))
+            .send()
+            .await?
+            .error_for_status()?;
+        drop(chat);
+        let restored = login(name, ec).await?.resume(key.did.clone()).await?;
+        assert_eq!(restored.account_id(), key.did);
+        wait_for_publication(&observer, restored.user_id(), &key).await?;
+        assert_eq!(
+            restored.account_key(restored.user_id()).await?.unwrap(),
+            key
+        );
+        let profile: Value = http
+            .get(&url)
+            .bearer_auth(access)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(profile[field], original);
+        let read = observer.account_key(restored.user_id()).await?.unwrap();
+        assert_eq!(read, key);
+        observer
+            .accept_account_key(restored.user_id(), &read.did, &read.master)
+            .await?;
+        assert!(
+            observer
+                .trust(restored.user_id(), restored.device_id())
+                .await?
+                .verified_account
+        );
+        assert_eq!(saved()?, original);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "real local MAS/Synapse stack"]
+async fn resume_ignores_profile_outage() -> TestResult {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    use tokio::time::{sleep, timeout};
+    struct Proxy(std::process::Child);
+    impl Drop for Proxy {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::tempdir()?;
+    let mut proxy = Proxy(
+        Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../cli/tests/support/setup_replies.py"
+            ))
+            .arg(tmp.path())
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
+    let mut port = String::new();
+    BufReader::new(proxy.0.stdout.take().unwrap()).read_line(&mut port)?;
+    let port = port.trim().parse()?;
+    let name = "profile-outage";
+    let dir = PathBuf::from(env::var("CHAT_TEST_STORE")?).join(name);
+    let chat = login(name, false).await?.sign_up(None, None, None).await?;
+    chat.bootstrap_cross_signing().await?;
+    let key = chat.publish_account_key().await?;
+    let observer = login("profile-reader", false)
+        .await?
+        .sign_up(None, None, None)
+        .await?;
+    observer.bootstrap_cross_signing().await?;
+    let room = chat.create_room(vec![observer.user_id().into()]).await?;
+    observer.sync_once(0).await?;
+    observer.join(&room).await?;
+    ready_for_sync(&[&chat, &observer]).await?;
+    let (http, url, token) = profile_access(name, chat.user_id())?;
+    drop(chat);
+    let blocked = tmp.path().join("blocked");
+    let mode = tmp.path().join("mode");
+    for fault in [
+        "503-/org.oma3.chat.account_key",
+        "403-/org.oma3.chat.account_key",
+        "503-/keys/query",
+        "403-/keys/query",
+        "stall-/org.oma3.chat.account_key",
+        "stall-/keys/query",
+    ] {
+        http.delete(&url)
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?;
+        fs::write(&mode, format!("block-{fault}"))?;
+        let resume = discover_at(
+            dir.clone(),
+            private(&dir, false)?,
+            TrustSettings::default(),
+            Some(port),
+        )
+        .await?;
+        let chat = timeout(Duration::from_secs(3), resume.resume(key.did.clone())).await??;
+        timeout(Duration::from_secs(3), async {
+            while !blocked.exists() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        // Both this session and a separate CLI process must be able to
+        // acquire the SDK store while a profile repair is stalled.
+        timeout(Duration::from_secs(3), async {
+            chat.sync_once(0).await?;
+            let _ = chat.identity_keys().await?;
+            TestResult::Ok(())
+        })
+        .await??;
+        if fault.starts_with("stall") {
+            let status = timeout(
+                Duration::from_secs(4),
+                tokio::task::spawn_blocking(|| {
+                    Command::new(env::current_exe()?)
+                        .args(["--ignored", "--exact", "profile_store_reader"])
+                        .status()
+                }),
+            )
+            .await???;
+            assert!(status.success());
+        }
+        timeout(Duration::from_secs(5), async {
+            let mut messages = observer.subscribe();
+            let id = chat.send_text(&room, "during repair").await?;
+            assert!(received(&observer, &mut messages, &id).await?);
+            let mut replies = chat.subscribe();
+            let id = observer.send_text(&room, "reply during repair").await?;
+            assert!(received(&chat, &mut replies, &id).await?);
+            TestResult::Ok(())
+        })
+        .await??;
+        fs::write(&mode, "pass")?;
+        wait_for_publication(&observer, chat.user_id(), &key).await?;
+        fs::remove_file(&blocked)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "child of resume_ignores_profile_outage"]
+async fn profile_store_reader() -> TestResult {
+    let login = login("profile-outage", false).await?;
+    let did = login.did().to_owned();
+    login.resume_session(did).await?.identity_keys().await?;
+    Ok(())
+}
+
+fn fixture_statement(
+    signer: &ed25519_dalek::SigningKey,
+    did: &str,
+    user: &str,
+    master: &str,
+) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use ed25519_dalek::Signer as _;
+    let input = format!(
+        "{}.{}",
+        B64.encode(serde_json::json!({"alg":"EdDSA","typ":"matrix-account-key+jwt"}).to_string()),
+        B64.encode(
+            serde_json::json!({"iss":did,"sub":user,"matrix_master_public_key":master}).to_string()
+        )
+    );
+    format!(
+        "{input}.{}",
+        B64.encode(signer.sign(input.as_bytes()).to_bytes())
+    )
+}
+
+fn profile_access(name: &str, user: &str) -> TestResult<(reqwest::Client, String, String)> {
+    let dir = PathBuf::from(env::var("CHAT_TEST_STORE")?).join(name);
+    let token = rusqlite::Connection::open(dir.join("core.sqlite"))?.query_row(
+        "SELECT access FROM oauth_session",
+        [],
+        |r| r.get(0),
+    )?;
+    let site = env::var("CHAT_TEST_SITE")?;
+    let mut transport = Transport::default();
+    transport.add_ca(&fs::read(env::var("CHAT_TEST_CA")?)?)?;
+    transport.resolve(
+        format!("matrix.{site}"),
+        format!("127.0.0.1:{}", env::var("CHAT_TEST_PORT")?).parse()?,
+    );
+    Ok((
+        transport.https_client()?,
+        format!("https://matrix.{site}/_matrix/client/v3/profile/{user}/org.oma3.chat.account_key"),
+        token,
+    ))
+}
+async fn wait_for_publication(
+    observer: &Chat,
+    user: &str,
+    key: &did_chat_core::onboarding::AccountKey,
+) -> TestResult {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while observer.account_key(user).await?.as_ref() != Some(key) {
+            tokio::time::sleep(Duration::from_millis(75)).await;
+        }
+        TestResult::Ok(())
+    })
+    .await?
 }

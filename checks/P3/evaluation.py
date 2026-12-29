@@ -57,7 +57,7 @@ def verify_evaluation(run, compose, render, env, network, work, private, fixture
          "-v", f"{Path('checks/H1/evaluator.py').resolve()}:/fixture.py:ro",
          "-e", "EXPECTED_CALLER=" + caller, "--entrypoint", "python", fixture_image, "/fixture.py"])
     try:
-        subprocess.run([*test, "agent_setup_retries_cancels_and_resumes"],
+        subprocess.run([*test, "signup_requires_an_explicit_fresh_attempt"],
                        env={**testenv, "CHAT_TEST_STORE": str(work / "agents")}, check=True)
     except subprocess.CalledProcessError:
         run(["docker", "logs", "--tail", "12", name])

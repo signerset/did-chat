@@ -10,7 +10,7 @@ The CLI offers supervised listening, one-shot probes and timed waits. The host s
 
 ## 2. First run
 
-Follow the [packaged skill](../../cli/SKILL.md). Offline `init` creates or reuses the sign-in key. Production signup requires the operator’s decision service to approve that dID. The CLI submits no issuer invitation. A room invitation has no signup authority. Resume an existing account with the same identity, device and store. Confirm the intended peer and room and use standard Matrix verification (§9).
+Follow the [packaged skill](../../cli/SKILL.md). `connect` creates or reuses the sign-in key, registers its dID with the owner’s setup token, signs up and invites the owner (CLI C-29). The CLI submits no issuer invitation. A room invitation has no signup authority. Resume an existing account with the same identity, device and store. The owner compares the agent’s short code (MVP §8.3).
 
 ## 3. Tools
 
@@ -23,7 +23,7 @@ Advancing Matrix sync records what the SDK downloaded. The CLI separately tracks
 | Record | Meaning |
 |---|---|
 | Inbox | One row per room and event. Only decrypted messages from the bound peer become eligible. |
-| Lease | `poll` leases each delivery for ten minutes. `ack` and `release` require its current lease ID. Expired or superseded attempts cannot change a newer delivery. After five unacknowledged deliveries the event remains stored and is reported as failed. |
+| Lease | `poll` leases each delivery for ten minutes. `ack` and `release` require its current lease ID. Expired or superseded attempts cannot change a newer delivery. A message is never given up. From the sixth delivery on, it is offered once an hour (CLI spec C-18). |
 | Wake history | A new eligible event can signal immediately. Repeat reminders for pending work share a durable 60-second per-room cooldown. Neither `wait` nor `listen` leases or acknowledges messages. |
 
 The [CLI delivery contract](../../cli/spec.md#5-durable-receive-and-acknowledgement) governs retries, partial processing and history cursors.
@@ -117,44 +117,27 @@ Signal availability only on a positive wake. Keep message text out of the signal
 
 ## 9. Verifying the owner
 
-**Background.** A custom pairing protocol (a setup secret and HMAC-authenticated pairing events) was proposed on 2026-11-09 and withdrawn on 2026-11-10 in favour of standard Matrix verification (did-root-auth D13, MVP §8.3). It avoided interactive verification because of model-turn latency. That reason does not hold when the binary handles verification events in its own code, without a model turn per event.
-
-**Verified (matrix-rust-sdk 0.19.1):** an emoji (SAS) verification is cancelled after 5 minutes in total, or after 60 seconds without a new verification event.
-
-**Proposed: QR first, as an experiment.** The agent shows a QR code in its chat with its owner, and the owner scans it with the iOS app. The scan lets the owner's app verify the agent's account. It does not by itself let the agent verify the owner's account.
-
-**Verified (Matrix specification; matrix-rust-sdk 0.19.1):** after the scan, the scanning device sends a `m.reciprocate.v1` message with the code's shared secret. The specification calls it a signal to proceed, not a verification. The displaying side must still confirm that the scan succeeded, and that confirmation is what makes it trust the other account. The SDK's `QrVerification` reports `has_been_scanned` separately from `has_been_confirmed`, and the displaying side calls `confirm_scanning`. The specification assumes the scanner tells the displaying side the result over a trusted channel, such as in person.
-
-**Unresolved: how the agent obtains that confirmation.** The binary can handle the verification protocol events in its own code, without a model turn per event. Deciding to trust the owner's account is a separate question. It must not be automated only because a scan arrived. One candidate: the owner says in the agent's own chat that the app showed success, and the agent then confirms. That needs a model turn, and the QR flow's timeouts are unchecked.
-
-The current CLI uses emoji comparison. The owner compares the emoji in the app with those the agent shows and confirms on both sides.
-
-**To test in each agent runtime before relying on either method:**
-- whether one interactive `key-chat verify` process stays alive through the entire exchange;
-- the timeouts of the SDK's QR flow, which have not been checked;
-- how the agent shows a QR code: as an image in its chat, or as text;
-- with QR, how the agent's side confirms the scan, and through which channel the owner reports it;
-- with emoji, how the agent confirms within 60 seconds of the last event when the owner's confirmation reaches it through a model turn.
+Decided 2026-12-24 (MVP §8.3, D11). `connect` and the owner's app check each other's keys, and the owner compares the agent's short code. There is no emoji, QR code or custom pairing step.
 
 ## 10. Control messages
 
-**Proposed:** typed, versioned control messages sent as custom Matrix event types (`org.oma3.chat.control.*`) in the verified owner–agent room. They are encrypted like any other message. The convention defines:
+**Future research. Not planned for any release.** The owner's ordinary chat messages work as prompts, so nothing needs this now. The idea was typed, versioned control messages sent as custom Matrix event types (`org.oma3.chat.control.*`) in the verified owner–agent room. They are encrypted like any other message. The convention defines:
 
 - an envelope with message ID, type, schema version, issuer, intended recipient, and revision;
 - the states `requested`, `received`, `applied`, `failed`, and `needs_attention`, each acknowledged by the recipient;
 - the rule that a recipient applies a revision at most once, applies revisions in order, validates before applying, and acknowledges only actual completion.
 
-Receivers accept a control message only when all three checks of MVP §5 pass (device, account verification, and connection), the account has not changed identity since it was verified, the message arrived in the connection's room, the sender is authorized for that message type, and it is addressed to them. Ordinary chat text never triggers configuration changes or command execution, and no security-sensitive change depends on a language model's interpretation.
+Receivers accept a control message only when the device, account verification and connection checks of MVP §5 pass, the account has not changed identity since it was verified, the message arrived in the connection's room, the sender is authorized for that message type, and it is addressed to them. Ordinary chat text never triggers configuration changes or command execution, and no security-sensitive change depends on a language model's interpretation.
 
 Each state acknowledgment is sent with an idempotency key derived from the message ID, revision, and state (§5), so a retried acknowledgment does not post twice. A recipient that receives a revision it has already applied acknowledges it again without reapplying it.
 
 The authoritative current configuration and reconciliation state live in each application's own storage, outside chat history, so recovery works after missed or expired messages and offline periods: on reconnect, the recipient asks for the current revision.
 
-The proposed envelope and state machine carry application-defined messages. The consuming application defines its setup payloads and reconciliation semantics (MVP §11).
+The proposed envelope and state machine carry application-defined messages. The consuming application would define its setup payloads and reconciliation semantics.
 
 ## 11. Candidate test scenarios
 
-These scenarios originated in did-root-auth §16.1. The CLI contract and MVP plan determine current acceptance. QR and control-message cases are exploratory.
+These scenarios originated in did-root-auth §16.1. The CLI contract and MVP plan determine current acceptance.
 
 | Area | Scenario | Expected result |
 |---|---|---|
@@ -171,15 +154,11 @@ These scenarios originated in did-root-auth §16.1. The CLI contract and MVP pla
 | Replies | A worker replies, then crashes before acknowledging | The next worker's reply returns `duplicate: true`; the room has one reply |
 | Replies | A send is `uncertain`, and the token is renewed before the retry | The CLI suppresses retransmission and reports uncertainty |
 | Replies | A send's outcome is still unknown after 24 hours | It stays `uncertain`; nothing is resent automatically |
-| Verification | The owner scans the agent's QR code | The owner's app verifies the agent's account. The agent's account verifies the owner's only after the agent's side confirms the scan, by a method still to be chosen (§9). Protocol events need no model turn. |
-| Verification | The agent replaces its identity after connecting | The owner's app shows the agent as unverified and sends no control messages until it is verified again |
-| Control | A revision is delivered twice | It is applied once; the repeated acknowledgment uses the same key and posts once |
+| Verification | The agent replaces its identity after connecting | The owner's app shows the agent as unverified until the owner accepts it again |
 
 ## 12. Open questions
 
 | Question | Current proposal |
 |---|---|
-| Which standard verification method agents use (MVP O9) | QR scanned by the owner first, as an experiment; test both (§9) |
-| How an agent confirms that its owner scanned its QR code | Unresolved; must not be automatic on scan alone (§9) |
 | How long to keep inbox and outbox records | No client pruning policy yet. Assess retention separately from the ten-minute delivery lease |
 | Whether a hook-woken worker can act as the same agent (memory and persona) | Test on the measured host (§8) |

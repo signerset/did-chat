@@ -32,7 +32,7 @@ If you already tried to publish, go to [Recovery](#recovery).
 - Check that you can read both repositories over GitHub SSH and push a tag
   to `signerset/did-chat`. Configure your Git name and email.
 - Confirm OMA3 can distribute the [project](../LICENSE), the pinned
-  Apache-2.0 provider libraries, the skill and [dependencies](licenses/README.md).
+  Apache-2.0 provider libraries, both skills and [dependencies](licenses/README.md).
   The build includes the licenses, notices and required sources automatically.
 
 ## 1. Set the version
@@ -229,7 +229,7 @@ The second line can take a while on Apple silicon.
 
 ```sh
 source scripts/cli-release.sh
-prepare_key_chat_release PASTE_FULL_MAIN_SHA 0.1.0-alpha.1
+prepare_key_chat_release PASTE_FULL_MAIN_SHA 0.1.0-alpha.2
 ```
 
 The [helper](../scripts/cli-release.sh) checks out clean copies of both
@@ -243,7 +243,7 @@ commits and the checksum there in `key-chat.txt`. You don’t need to copy them.
 ### Inspect the package
 
 Compare the `package/` lines in Terminal with the list below. For
-`0.1.0-alpha.1`, you should see exactly these 16 files.
+`0.1.0-alpha.2`, you should see exactly these 18 files.
 
 ```text
 package/LICENSE
@@ -259,9 +259,11 @@ package/RUST-COPYRIGHT.html
 package/SHA256SUMS
 package/SKILL.md
 package/THIRD_PARTY_NOTICES.txt
+package/TROUBLESHOOTING.md
 package/bin/key-chat
 package/package.json
 package/run.cjs
+package/skills/key-chat-wake/SKILL.md
 ```
 
 **Stop if any file is missing or unexpected, or if you see private state
@@ -339,7 +341,7 @@ The command also puts the record in the annotated `cli-v<version>` tag on
 You’re done when you see this line for your version.
 
 ```text
-Verified @oma3/key-chat@0.1.0-alpha.1: key-chat 0.1.0-alpha.1 runs on Linux x86_64.
+Verified @oma3/key-chat@0.1.0-alpha.2: key-chat 0.1.0-alpha.2 runs on Linux x86_64.
 ```
 
 Give the host the exact version and the [installation instructions](npm/README.md).

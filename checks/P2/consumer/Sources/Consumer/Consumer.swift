@@ -16,8 +16,28 @@ final class ProbeSigner: DeviceSigner {
     func sign(canonicalMessage: Data) async throws -> Signature { try signature() }
 }
 
+// Compare the public Swift binding against the shared Rust and independent bit-stream vectors.
+// The app always uses shortCode(did:) from the shared library.
+private func checkSetupCodes() {
+    let fixture = "did:jwk:eyJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6Il9jaXRlWVViMW5lQUE5eU5wNm85RmVkS1Q5WW9XZnUxLXZzM0xGWHg0WEkiLCJ5IjoiU3JoSGNYM3FBV29OQTcyMHVoSm9jOC00Wl9jZkp2T2piS2lSX1VFeXVkMCJ9"
+    precondition(shortCode(did: fixture) == "JR4R-4J2H-CQVW")
+    guard let path = ProcessInfo.processInfo.environment["DID_CHAT_CODE_VECTORS"] else { return }
+    let lines = try! String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
+    precondition(lines.count == 1002)
+    for line in lines {
+        let parts = line.split(separator: " ")
+        precondition(shortCode(did: String(parts[0])) == parts[1])
+    }
+    print("Swift matched both fixed codes and 1,000 random public identifiers")
+}
+
+func sendTagged(_ chat: Messenger, room: String, body: String, ids: [String]) async throws -> String {
+    try await chat.sendTextWithMentions(room: room, body: body, userIds: ids)
+}
+
 @main struct Consumer {
     static func main() async throws {
+        checkSetupCodes()
         let config = ConnectionSettings(trustedHomeserver: "http://invalid.local", discoveryNamespace: "org.oma3.chat",
             storeDirectory: FileManager.default.temporaryDirectory.path, trustedCaPem: nil,
             crossSignedSenders: nil, crossSignedRecipients: nil)
@@ -67,7 +87,7 @@ final class ProbeSigner: DeviceSigner {
             for (signer, expected) in failures {
                 do {
                     let handle = try await discover(settings: settings, signer: signer)
-                    _ = try await handle.signUpWhenAdmitted(username: nil, label: nil)
+                    _ = try await handle.signUp(username: nil, label: nil, issuerToken: nil)
                     fatalError("accepted a failed signer")
                 } catch ChatError.SignIn(let kind, let status, let delay, let code, let reason) {
                     precondition(kind == expected && status == nil && delay == nil && code == nil, "expected \(expected), got \(kind) (\(reason)), HTTP \(String(describing: status))")

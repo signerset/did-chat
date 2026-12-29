@@ -64,7 +64,7 @@ try:
     run(*compose, "exec", "-T", "tls", "nginx", "-c", "/config/nginx.conf", "-s", "reload")
     client = ["cargo", "test", "--locked", "-p", "did-chat-core", "--test", "matrix", "--", "--ignored", "--exact"]
     check_isolation([*client, "returning_users_during_admission", "--nocapture"])
-    run(*client, "agent_setup_retries_cancels_and_resumes", "--nocapture")
+    run(*client, "signup_requires_an_explicit_fresh_attempt", "--nocapture")
 except Exception:
     report(compose, env)
     raise

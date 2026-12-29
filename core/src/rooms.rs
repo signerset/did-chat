@@ -79,6 +79,20 @@ async fn summary(room: &Room) -> Result<RoomSummary> {
 }
 
 impl Chat {
+    /// Stable ordering for aggregate inbox reads. No display-name requests.
+    pub async fn joined_room_ids(&self) -> Result<Vec<String>> {
+        self.with_client(async |client| {
+            let mut rooms: Vec<_> = client
+                .joined_rooms()
+                .iter()
+                .map(|r| r.room_id().to_string())
+                .collect();
+            rooms.sort();
+            Ok(rooms)
+        })
+        .await
+    }
+
     /// Read the current synced joined/invited/left rooms, including before the first message.
     pub async fn room_summaries(&self) -> Result<Vec<RoomSummary>> {
         self.with_client(async |client| {
@@ -101,7 +115,7 @@ impl Chat {
     /// Call sync first when reconciling an interrupted request.
     pub async fn room_membership(&self, room_id: &str) -> Result<RoomMembership> {
         let id = RoomId::parse(room_id).map_err(|_| Error::Invalid)?;
-        self.with_client(async |client| {
+        self.with_room_client(async |client| {
             Ok(membership(client.get_room(&id).map(|room| room.state())))
         })
         .await
@@ -112,7 +126,7 @@ impl Chat {
     /// No automatic HTTP retry; after an error/cancellation reconcile membership via sync.
     pub async fn leave(&self, room_id: &str) -> Result<()> {
         let id = RoomId::parse(room_id).map_err(|_| Error::Invalid)?;
-        self.with_client(async |client| {
+        self.with_room_client(async |client| {
             match membership(client.get_room(&id).map(|room| room.state())) {
                 RoomMembership::Left => return Ok(()),
                 RoomMembership::Joined | RoomMembership::Invited => {}
@@ -122,11 +136,21 @@ impl Chat {
                 .send(leave_room::v3::Request::new(id))
                 .with_request_config(client.request_config().disable_retry())
                 .await
-                .map_err(|error| Error::RoomLeaveUncertain {
-                    http_status: error.as_client_api_error().map(|e| e.status_code.as_u16()),
-                    matrix_code: error
-                        .client_api_error_kind()
-                        .map(|kind| kind.errcode().to_string()),
+                .map_err(|error| {
+                    if self.login.inbox_reader {
+                        // The detector reconciles membership before retrying.
+                        // Preserve rate-limit information for its scheduler.
+                        Error::Matrix(error.into())
+                    } else {
+                        Error::RoomLeaveUncertain {
+                            http_status: error
+                                .as_client_api_error()
+                                .map(|e| e.status_code.as_u16()),
+                            matrix_code: error
+                                .client_api_error_kind()
+                                .map(|kind| kind.errcode().to_string()),
+                        }
+                    }
                 })?;
             // The request's acknowledgement is not a synthetic sync event. Consumers must
             // sync and read room_membership before treating local presentation as left.
@@ -138,7 +162,7 @@ impl Chat {
     /// Resolve unknown encryption for a joined room using the SDK's state request.
     pub async fn room_encryption(&self, room_id: &str) -> Result<RoomEncryption> {
         let id = RoomId::parse(room_id).map_err(|_| Error::Invalid)?;
-        self.with_client(async |client| {
+        self.with_room_client(async |client| {
             let room = client.get_room(&id).ok_or(Error::Room)?;
             Ok(if room.state() == RoomState::Joined {
                 room.latest_encryption_state().await?
@@ -152,7 +176,7 @@ impl Chat {
 
     pub async fn room_members(&self, room_id: &str) -> Result<Vec<RoomMember>> {
         let id = RoomId::parse(room_id).map_err(|_| Error::Invalid)?;
-        self.with_client(async |client| {
+        self.with_room_client(async |client| {
             let room = client.get_room(&id).ok_or(Error::Room)?;
             let active = RoomMemberships::JOIN | RoomMemberships::INVITE;
             let members = match room.state() {
@@ -218,6 +242,7 @@ impl Chat {
                     return Err(Error::Invalid);
                 }
                 return room.ok_or(Error::RoomCreationUncertain {
+                    retry_after: None,
                     http_status: None,
                     matrix_code: None,
                 });
@@ -238,17 +263,42 @@ impl Chat {
                 .send(request)
                 .with_request_config(client.request_config().disable_retry())
                 .await
-                .map_err(|error| Error::RoomCreationUncertain {
-                    http_status: error.as_client_api_error().map(|e| e.status_code.as_u16()),
-                    matrix_code: error
-                        .client_api_error_kind()
-                        .map(|kind| kind.errcode().to_string()),
+                .map_err(|error| {
+                    let status = error.as_client_api_error().map(|e| e.status_code);
+                    if let Some(code) = status.filter(|c| c.is_client_error()) {
+                        // No remote room was created. Release the journal slot
+                        // only on a definite refusal, never on a lost reply.
+                        if db
+                            .execute(
+                                "DELETE FROM dm_creates WHERE operation_id=?1 AND room_id IS NULL",
+                                [operation_id],
+                            )
+                            .is_err()
+                        {
+                            return Error::Storage;
+                        }
+                        let retry_after = Error::Matrix(error.into()).matrix_read_retry_delay();
+                        return Error::RoomCreationRefused {
+                            http_status: code.as_u16(),
+                            retry_after,
+                        };
+                    }
+                    Error::RoomCreationUncertain {
+                        http_status: status.map(|s| s.as_u16()),
+                        matrix_code: error
+                            .client_api_error_kind()
+                            .map(|kind| kind.errcode().to_string()),
+                        retry_after: Error::Matrix(error.into())
+                            .matrix_read_retry_delay()
+                            .filter(|d| !d.is_zero()),
+                    }
                 })?;
             db.execute(
                 "UPDATE dm_creates SET room_id=?1 WHERE operation_id=?2",
                 params![response.room_id.as_str(), operation_id],
             )
             .map_err(|_| Error::RoomCreationUncertain {
+                retry_after: None,
                 http_status: None,
                 matrix_code: None,
             })?;

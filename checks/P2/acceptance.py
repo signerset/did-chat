@@ -70,6 +70,10 @@ def swift_consumer(tmp):
 
 
 def exercise_consumers(tmp, commands):
+    vectors = str(Path(tmp, "codes.txt").resolve())
+    subprocess.run(["cargo", "test", "--locked", "-p", "did-chat-core", "--lib",
+                    "display_only_code_fixture_and_reference_bit_stream"],
+                   env=dict(os.environ, DID_CHAT_CODE_VECTORS=vectors), check=True)
     ca = Path(tmp, "ca.pem")
     def openssl(*args):
         subprocess.run(["openssl", *args], cwd=tmp, check=True, capture_output=True)
@@ -93,7 +97,7 @@ def exercise_consumers(tmp, commands):
                 server.pending, server.posts = deque(statuses), 0
                 with tempfile.TemporaryDirectory(dir=tmp) as store:
                     env = dict(os.environ, DID_CHAT_ERROR_FIXTURE=f"https://localhost:{server.server_port}",
-                               DID_CHAT_ERROR_CA=str(ca), DID_CHAT_ERROR_STORE=store)
+                               DID_CHAT_ERROR_CA=str(ca), DID_CHAT_ERROR_STORE=store, DID_CHAT_CODE_VECTORS=vectors)
                     subprocess.run(command, env=env, check=True)
                 if server.pending or server.posts:
                     raise RuntimeError(f"{command[0]} did not finish the error cases or sent an unexpected signed request")
