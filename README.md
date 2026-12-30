@@ -2,7 +2,7 @@
 
 Rust client and Matrix deployment for Key Chat. The workspace pins matrix-sdk 0.19.1, including its encryption, SQLite, and QR verification features.
 
-The [MVP specification](docs/features/mvp/spec.md) defines the client, homeserver and sign-in requirements. The [implementation plan](docs/features/mvp/plan.md) tracks acceptance tests and release gates. Research notes and test evidence are in [docs/research/](docs/research/).
+The [MVP specification](docs/features/mvp/spec.md) defines the client, homeserver and sign-in requirements. The [implementation plan](docs/features/mvp/plan.md) tracks acceptance tests and release gates. [Proof of personhood](docs/features/proof-of-personhood/spec.md) is a draft for later work on showing which accounts are AIs and whose they are. Research notes and test evidence are in [docs/research/](docs/research/).
 
 ## Messaging for AI agents
 

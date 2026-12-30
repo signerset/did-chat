@@ -10,7 +10,7 @@ Back up the three PostgreSQL databases, provider-private volume (subject generat
 
 The [secrets inventory and rotation procedures](secrets.md) cover the homeserver, provider, decision service and app-operated push gateway.
 
-Fresh staging uses the production signup flow. From the first request, did-login consults the operator’s AuthZEN decision service for every new account. The [issuer-invitation test](#optional-issuer-mode-test) is a separate fixture. Existing installations can [prepare and register the caller while invitations still work](#register-the-caller-before-switching) ahead of the [upgrade](#upgrade-a-running-homeserver) and [one-way admission switch](#switch-to-decision-based-signup).
+Choose the signup mode when you install. A server uses one mode, not both. With decision-based signup, the default below, did-login asks the operator’s AuthZEN decision service about every new account. With invitations, each new account needs one; see the [issuer-mode profile](#optional-issuer-mode-test). Servers normally keep the mode they were installed with. To move a server from invitations to decision-based signup, see [Switch from invitations to decision-based signup](#switch-from-invitations-to-decision-based-signup).
 
 ## Start a staging homeserver on Debian
 
@@ -155,7 +155,7 @@ Mirror the other pinned images too. Supply the saved reference to the deployment
 
 ### 3. Prepare credentials once, then render
 
-On the staging VM, generate a dedicated Ed25519 caller key and prepare the evaluation profile. Use the exact HTTPS endpoint supplied by the decision-service operator. For a private decision-service CA, enter the path to its verified PEM root at the second prompt. A blank answer uses system trust roots.
+On the staging VM, generate a dedicated Ed25519 caller key and prepare the evaluation profile. Your decision service must support [the requests your provider sends](#what-the-decision-service-must-support). Use its exact HTTPS evaluation URL. For a private decision-service CA, enter the path to its verified PEM root at the second prompt. A blank answer uses system trust roots.
 
 ```sh
 (
@@ -176,7 +176,7 @@ On the staging VM, generate a dedicated Ed25519 caller key and prepare the evalu
 )
 ```
 
-Register the **public caller DID** in `$STATE/evaluation-caller.txt` with the decision-service operator for action `signup`, resource type `siwk-provider` and resource ID `https://op.<server-name>` at that exact endpoint. This authorizes did-login to ask for decisions. Eligibility of each applicant’s signup DID is a separate policy decision. The caller’s private key stays in `$STATE/private/evaluation/caller.pem`. On reconnect, reuse the saved settings and public DID.
+**Connect your provider to the decision service.** Your provider is did-login, the sign-in service this bundle runs at `https://op.<server-name>`. It asks the decision service about every new account, so register it there. Enter the **public caller DID** from `$STATE/evaluation-caller.txt`, your provider’s issuer URL `https://op.<server-name>` with no slash at the end, and what it asks about: action `signup` on resource type `siwk-provider`. This only lets your provider ask. Which new accounts to allow is a separate policy in the decision service. The caller’s private key stays in `$STATE/private/evaluation/caller.pem`. On reconnect, reuse the saved settings and public DID.
 
 Preparation generates new staging database passwords, MAS encryption and signing keys, service secrets and the provider operator credential. Synapse and did-login initialize their own signing keys and did-login’s subject secret in fresh storage. Keep these credentials specific to this installation.
 
@@ -224,16 +224,7 @@ Initialization defaults to Compose project `did-chat`. For a different project, 
 
 Both the bare server name and the Matrix host serve `/.well-known/matrix/client`. Under `org.oma3.chat.did_login`, clients read `service_did` and `base_url`, then verify the provider's OpenID issuer as specified in [§13.6](../docs/features/mvp/spec.md#136-discovery). No decision endpoint or caller key is published here. The public DID can be advertised while the provider still requires invitations. Publishing it does not switch admission or grant signup.
 
-**Existing installations.** A policy from before this field was introduced still works and omits the DID. After upgrading the deployment scripts, add `"MESSAGING_SERVICE_DID": "did:web:messaging.example.org"` to `$STATE/private/render-policy.json`, substituting the registered value. When the file is absent, follow the [first upgrade procedure](#upgrade-a-running-homeserver) before editing. Use [Session setup](#session-setup), then run this block for the walkthrough's Certbot and local-image profile. It reuses the installed settings and the running proxy's mounted directory.
-
-```sh
-(
-  set -eu
-  . "$STATE/bundle/compose.env"
-  export SERVER_NAME DID_LOGIN_IMAGE
-  deploy/render --saved-policy --certbot --local-images --private-settings "$PRIVATE_SETTINGS" --output "$OUTPUT" --source-dir "$SOURCE_DIR"
-)
-```
+**Existing installations.** A policy from before this field was introduced still works and omits the DID. To add the DID, follow step 4 of [Upgrade a running homeserver](#upgrade-a-running-homeserver), either during an upgrade or on its own once the installed release supports the field.
 
 **Verify fresh and upgraded installations.** From a checkout of this release, run the following with the bare server name and the exact service DID from the registry. Replace both examples. The check requires the same DID on both discovery URLs and verifies the provider's issuer. Keep the same DID when rotating caller keys.
 
@@ -381,13 +372,15 @@ If an independent issuer manages admission, ask it to set `sub` to the same publ
 
 ## Upgrade a running homeserver
 
-For a rehearsal, use an isolated copy of an existing installation with a known account, device store and room. At the end, verify that the original device can read its pre-upgrade message.
+Use these steps to move a server installed with this page to a newer did-chat release. Accounts, rooms and keys stay as they are. Chat stops for less than a minute, in step 5.
 
-Open a fresh SSH session as the original deployment user and run [Session setup](#session-setup). Schedule a short service interruption. Record the running did-chat revision and provider image ID, retain the release’s source archives for its recipients, and take the coordinated backup described above, including the existing private and rendered settings. Keep the same Compose project, server name, databases and volumes. Use the existing admission and signing keys throughout the upgrade.
+Run each block on the VM, in order. If a block fails, it stops and says why.
 
-For an existing installation without a subject-secret baseline, record it from the verified running generation at this coordinated backup. Make the independent offline copy and compare it with the trusted check before the upgrade. See [Subject secret baseline](secrets.md#subject-secret-baseline).
+### Step 1: Start a session
 
-**Select the release.** For a deployment tracking a release branch, fast-forward its clean checkout:
+Open an SSH session to the VM and run [Session setup](#session-setup).
+
+### Step 2: Get the new release
 
 ```sh
 (
@@ -395,20 +388,30 @@ For an existing installation without a subject-secret baseline, record it from t
   changes=$(git status --porcelain)
   [ -z "$changes" ] || { echo 'The did-chat checkout has local changes.' >&2; exit 1; }
   . "$STATE/bundle/compose.env"
-  printf 'Current provider image: %s\n' "$DID_LOGIN_IMAGE"
-  git rev-parse HEAD
+  before=$(git rev-parse HEAD)
   git pull --ff-only
-  git rev-parse HEAD
+  echo
+  echo "Running provider image: $DID_LOGIN_IMAGE"
+  echo "Running did-chat:       $before"
+  echo "New did-chat:           $(git rev-parse HEAD)"
 )
 ```
 
-For a deployment pinned to a tag or commit, fetch and check out the chosen release instead. Read its release notes for migration instructions before changing the running services.
+The block ends with three lines. The first two show what is running now. **Write them down before step 3**, so you know what was running if something goes wrong: step 3 prints a lot and pushes them off the screen. The third line is the release you're upgrading to.
 
-**Prepare the release and render.** This block follows the walkthrough’s Certbot and local-image profile. The upgrade uses the saved member policy, including the existing backend subnet. No policy exports are needed. Restore separate Compose overrides such as `HTTPS_BIND` in the session used for `dc`.
+If they've already scrolled away, this block shows the running values again. It only reads, and it works until the restart in step 5.
 
-**First upgrade from an older installation.** Run the block against the existing render directory with the original TLS profile. If `render-policy.json` is absent, the renderer reads the subnet from `compose.env`, the advertised service DID if present from `proxy/client.json`, trusted proxies and rate limits from `proxy/nginx.conf`, and federation and retention settings from `synapse/synapse.json`. It saves the recovered policy only after it can reproduce the installed nginx configuration and Synapse policy. Missing, inconsistent or unrecognized settings stop the render before replacement.
+```sh
+(
+  set -eu
+  printf 'Running provider image: '; docker inspect --format '{{.Image}}' "$(dc ps -q op)"
+  printf 'Running did-chat:       '; basename "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/source"}}{{.Source}}{{end}}{{end}}' "$(dc ps -q tls)")"
+)
+```
 
-To recover, restore the original rendered files from backup or use the [default file](render-policy.default.json) as a list of fields and populate **every value** from the operator’s verified configuration. For the three ingress settings, pair each named nginx zone’s `rate` with its route’s `burst`, or use `off` for an unthrottled route. Synapse’s `federation_domain_whitelist`, `retention.default_policy.max_lifetime` and optional `retention.purge_jobs` describe the installed federation and retention policy. Install the reviewed file at `$STATE/private/render-policy.json` with mode 0600. A previous deployment’s settings must be established before using a new output directory.
+### Step 3: Build and configure the new release
+
+This block builds a new did-login image if the release needs one, which can take about 15 minutes. Then it writes the new configuration. Chat keeps working while it runs.
 
 ```sh
 (
@@ -429,22 +432,49 @@ To recover, restore the original rendered files from backup or use the [default 
   source_dir="$STATE/source/$release"
   deploy/package-source "$source_dir"
   deploy/render --saved-policy --certbot --local-images --private-settings "$PRIVATE_SETTINGS" --output "$OUTPUT" --source-dir "$source_dir"
+  echo
+  echo "New provider image: $DID_LOGIN_IMAGE"
 )
 ```
 
-A changed pin selects a different provider image. An image already built from that exact pin can be reused. If a legacy installation only has the `did-login:staging` tag, step 2 explains how to reuse its image ID when its provenance is known. The packager creates the release subdirectory even when the previous installation served its manifest and archives directly from `$STATE/source`. Leave those older files in place. The next Compose run mounts the new subdirectory at `/source`.
+It ends with `New provider image:` and the ID of the image that step 5 starts. Write it down with the two values from step 2.
 
-For a registry deployment, use the release’s mirrored digests and render as in the registry alternative in step 2. For manually managed certificates, keep the original TLS profile. An upgrade reuses the private settings from step 3.
+### Step 4: Set the service DID
 
-**Apply the provider connection budget.** New databases initialize the `didlogin` role with a 24-connection limit. On an existing bundle run this once against the running database before recreating services. Repeat the query after restoring a database. The cap covers all provider replicas. With the bundle default of 100 connections, 76 remain outside that role’s maximum, including PostgreSQL’s reserved connections. Review aggregate role budgets before adding replicas or changing the cluster maximum.
+The service DID is the name this server is registered under with the decision service, such as `did:web:messaging.example.org`. It isn't a key, so nothing is generated. [Messaging service discovery](#messaging-service-discovery) explains what it's for.
+
+Check whether it's already saved. This only reads the settings file:
 
 ```sh
-dc exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 \
-  -c "ALTER ROLE didlogin CONNECTION LIMIT 24" \
-  -c "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'didlogin'"
+python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("MESSAGING_SERVICE_DID") or "Not set")' "$STATE/private/render-policy.json"
 ```
 
-**Apply and verify.** With the same Compose files and project as the running installation, validate the new configuration and recreate the services. Recreation makes MAS and Synapse reread their bind-mounted settings even when their image pins stay the same.
+If it prints your service DID, go to step 5. If it prints `Not set`, replace `did:web:messaging.example.org` on the `did=` line with your service DID and run this block. It saves the DID and prints it. If a different DID is already saved, it stops without changing anything.
+
+```sh
+(
+  set -eu
+  did=did:web:messaging.example.org
+  . "$STATE/bundle/compose.env"
+  export SERVER_NAME DID_LOGIN_IMAGE
+  saved() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("MESSAGING_SERVICE_DID", ""))' "$PRIVATE_SETTINGS/render-policy.json"; }
+  current=$(saved)
+  if [ -n "$current" ] && [ "$current" != "$did" ]; then
+    echo "The service DID is already set to $current. Change it only on purpose." >&2
+    exit 1
+  fi
+  if [ -z "$current" ]; then
+    MESSAGING_SERVICE_DID="$did" deploy/render --certbot --local-images --private-settings "$PRIVATE_SETTINGS" --output "$OUTPUT" --source-dir "$SOURCE_DIR"
+  fi
+  echo "Service DID: $(saved)"
+)
+```
+
+It prints `Updated …/render-policy.json: MESSAGING_SERVICE_DID`, then `Service DID:` and your DID.
+
+### Step 5: Restart on the new release
+
+Chat stops for less than a minute while the services restart.
 
 ```sh
 (
@@ -457,11 +487,70 @@ dc exec -T postgres psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 \
 )
 ```
 
-Use an existing enrollment to verify sign-in returns the same full Matrix user ID with its device store intact. With issuer admission, run the [external workstation test](#from-another-network) for encrypted delivery and logout. With evaluation, run the [AuthZEN onboarding checks](#verify-authzen-onboarding) with the registered staging decision service. At the next planned reboot, check `dc ps` before starting anything manually and repeat the public checks from outside the VM.
+The first five lines should each say `Healthy`. In the final list, every service shows `Up`. Only postgres and synapse have health checks, so only those two also show `(healthy)`.
 
-## Register the caller before switching
+### Step 6: Check it worked
 
-Use this procedure for an existing invitation installation. A [fresh installation](#3-prepare-credentials-once-then-render) already prints the caller DID during preparation. The caller key authenticates did-login to the decision service. It is separate from the service's stable `did:web`, the invitation issuer key and each applicant's key.
+1. Check the server from the internet, the way a phone reaches it. Use a computer outside the VM, such as your laptop, with Python 3 and a did-chat checkout of the new release. In that checkout, run this with your server name and service DID. It only reads public addresses. You should see an `OK` line for each address.
+
+   ```sh
+   deploy/check-public chat.example.org --service-did did:web:messaging.example.org
+   ```
+
+2. Open the app on a phone that already has an account. It should sign in as the same Matrix user and still show its chats.
+
+## What the decision service must support
+
+Your provider (did-login) asks the decision service about each new account. It sends one [AuthZEN Access Evaluation](https://openid.net/specs/authorization-api-1_0-final.html) request and expects a yes or no. You can use any decision service that supports the following.
+
+**The request.** An HTTPS POST to the evaluation URL with this JSON body:
+
+```json
+{
+  "subject": {"type": "did", "id": "<the new account's did:jwk>"},
+  "action": {"name": "signup"},
+  "resource": {"type": "siwk-provider", "id": "https://op.<server-name>"}
+}
+```
+
+**The signature.** Your provider signs each request with its caller key, using [HTTP Message Signatures](https://www.rfc-editor.org/rfc/rfc9421.html). The decision service checks the signature and answers only callers it has registered.
+
+| Part | Value |
+|---|---|
+| Signed components, in order | `@method`, `@target-uri` (the exact evaluation URL), `content-digest` (SHA-256 of the body) |
+| `keyid` | The caller DID |
+| `alg` | `ed25519` or `ecdsa-p256-sha256`, matching the caller key |
+| `tag` | `authzen-evaluation-v1` |
+| `created`, `expires` | 60 seconds apart |
+
+**The answer.** HTTP 200 within five seconds, with one of these bodies:
+
+| Answer | What your provider does |
+|---|---|
+| `{"decision": true}` | Creates the account. |
+| `{"decision": false}` | Refuses the signup. The app gets the error `signup_closed`. |
+| Anything else, or no answer | Creates nothing. The app gets the error `upstream_unavailable` and can try again. |
+
+## Switch from invitations to decision-based signup
+
+This isn’t part of a normal install or upgrade. Use these steps only if a server installed with invitations has to move to decision-based signup. A fresh installation chooses decision-based signup in [step 3](#3-prepare-credentials-once-then-render) instead.
+
+The switch can’t be undone. Afterwards:
+
+- The decision service decides on every new account. Invitations stop working, including ones you’ve already given out.
+- Existing accounts keep the same Matrix user, devices and chats.
+- If the decision service is down, nobody new can sign up. Existing users can still sign in.
+
+### Prerequisites
+
+- **Your server runs the current release.** If it doesn’t, [upgrade it](#upgrade-a-running-homeserver).
+- **Your decision service supports [the requests your provider sends](#what-the-decision-service-must-support)**, and its policy approves the accounts you want to admit.
+- **Your apps and agents can sign up without an invitation.** After the switch, your provider refuses any signup that includes one.
+- **You have an app signed in to an existing account**, so you can check that it still works.
+
+### Step 1: Register the caller
+
+The caller key authenticates did-login to the decision service. It is separate from the service's stable `did:web`, the invitation issuer key and each applicant's key.
 
 **1. Get the public caller DID.** On the protected VM, run [Session setup](#session-setup) with a checkout that includes `deploy/operator caller-did`. The block below creates a dedicated Ed25519 key once. It reuses an existing `pending-evaluation/caller.pem` and prints only the public `did:jwk:…`. It leaves invitations and running services unchanged.
 
@@ -484,21 +573,30 @@ Use this procedure for an existing invitation installation. A [fresh installatio
 )
 ```
 
-If you already keep a dedicated unencrypted PKCS#8 Ed25519 or P-256 key elsewhere, skip the block and run `deploy/operator caller-did --caller-key /secure/operator/caller.pem` with its actual path. Use that same path at the switch. If a saved key is missing or unreadable, check the path and protected backup before proceeding.
+If you already keep a dedicated unencrypted PKCS#8 Ed25519 or P-256 key elsewhere, skip the block and run `deploy/operator caller-did --caller-key /secure/operator/caller.pem` with its actual path. In step 2’s first block, set `key=` to that path. If a saved key is missing or unreadable, check the path and protected backup before proceeding.
 
-**2. Register the public DID.** Give the decision-service operator the printed DID, action `signup`, resource type `siwk-provider` and the provider's exact issuer URL (`https://op.<server-name>` in this deployment). Confirm the exact HTTPS evaluation endpoint and that the operator has registered this DID for that issuer. Keep the private key on the VM and include it in the protected backup. For clients that register signup permission, also confirm the [messaging service DID](#messaging-service-discovery).
+**2. Connect your provider to the decision service.** Your provider is did-login, the sign-in service this bundle runs at `https://op.<server-name>`. After the switch, it asks the decision service about every new account. The decision service has to know your provider first, so register these values there:
 
-**Stop here to keep issuing invitations.** Registration gives the provider permission to ask for decisions. The [switch](#switch-to-decision-based-signup) is a separate operation.
+| Register | Value |
+|---|---|
+| Caller DID | The `did:jwk:…` that part 1 printed. Your provider signs its requests with this key. |
+| Issuer URL | `https://op.<server-name>`, with no slash at the end. Your provider names itself this way in every request. |
+| Service DID | Your server's `did:web:…`, if apps register signup permission. See [Messaging service discovery](#messaging-service-discovery). |
+| What it asks about | Action `signup` on resource type `siwk-provider`. |
 
-## Switch to decision-based signup
+Your provider needs one value back: the decision service's HTTPS evaluation URL. You enter it in step 2. It has to match the URL the decision service expects exactly, because your provider signs it and doesn't follow redirects.
 
-**Before switching, confirm which clients can create a new account.** On an isolated evaluation deployment, exercise every app and agent type you intend to admit with a new test DID and its intended policy. Each client must be able to sign a signup with `admission` omitted, and the decision service must recognize and approve its DID. Include a denied DID. A client that always sends an invitation receives HTTP 403 `admission_invalid`, even with an unexpired invitation. If a required client can only use invitations, keep the installation on staging until its evaluation flow works.
+Keep the caller’s private key on the VM and include it in the protected backup.
 
-**The switch is one-way.** Once the provider runs evaluation, outstanding invitations cannot admit an account and the optional invitation-based two-account check stops working. A missing saved evaluation configuration stops a re-render and must be restored. Existing enrollments keep their account, Matrix user and device. A decision-service outage prevents new signups and existing users can still sign in.
+### Step 2: Switch
 
-For an existing installation, complete the [upgrade](#upgrade-a-running-homeserver), including the provider role budget, using this release’s `deploy/did-root-auth.rev`. Keep the server name, project, volumes and roles. Record an existing test account’s Matrix user and device ID and verify its sign-in before cutover.
+This block saves the decision settings and stops new invitations. Run it as written. It asks you for three values:
 
-**The next command stops new invitations.** Complete [caller registration](#register-the-caller-before-switching) first. Run [Session setup](#session-setup) on the protected VM. Use the same key file and enter the public DID confirmed by the decision-service operator. The command checks the copied key against that DID before installing any settings. A mismatch leaves invitations enabled.
+| Prompt | Enter |
+|---|---|
+| Registered public caller DID | The `did:jwk:…` from step 1. If it doesn’t match your key, the block stops and changes nothing. |
+| Exact AuthZEN evaluation URL | The URL from your decision service. |
+| Decision-service CA file | Press Return. Enter a file path only if your decision service uses a private certificate authority. |
 
 ```sh
 (
@@ -516,9 +614,9 @@ For an existing installation, complete the [upgrade](#upgrade-a-running-homeserv
 )
 ```
 
-On success, the invitation helper stops issuing and the command prints the installed public DID. Back up the saved `$STATE/private/evaluation/` settings and key. The running provider changes admission when you recreate it below.
+It ends with `Evaluation caller public DID:` and your DID.
 
-For an **existing** installation, apply the switch with the release’s image and TLS profile. The walkthrough’s Certbot/local-image profile uses:
+This block restarts your provider in the new mode. Run it as written. There’s nothing to fill in.
 
 ```sh
 (
@@ -534,9 +632,15 @@ For an **existing** installation, apply the switch with the release’s image an
 )
 ```
 
-**Verify evaluation from another network.** First sign in with the existing account and check its recorded Matrix user and device. Then run the [AuthZEN onboarding, messaging and logout checks](#verify-authzen-onboarding) with new test DIDs. During an authorized outage test, verify refusal of a new signup and continued sign-in for an enrolled account. Switching admission alone requires no staging reset.
+### Step 3: Check it worked
 
-The renderer reuses the saved decision URL, caller key and CA choice on subsequent upgrades. To rotate the caller, register the replacement public DID, install the new PKCS#8 file as `evaluation/caller.pem` with mode 0444 inside the operator-only directory, then re-render and recreate `op` before withdrawing the old trust. Only did-login mounts the evaluation files, read-only.
+1. Open the app on the existing account. It should sign in as the same Matrix user and still show its chats.
+2. Sign up a new account that your decision service approves. It should get its own Matrix user.
+3. Try a new account that your decision service doesn’t approve. It should be refused with `signup_closed`.
+
+For a fuller test, see [Verify AuthZEN onboarding](#verify-authzen-onboarding).
+
+**Later upgrades and key changes.** The renderer reuses the saved decision URL, caller key and CA choice on subsequent upgrades. To rotate the caller, register the replacement public DID, install the new PKCS#8 file as `evaluation/caller.pem` with mode 0444 inside the operator-only directory, then re-render and recreate `op` before withdrawing the old trust. Only did-login mounts the evaluation files, read-only.
 
 ## Single-server ingress
 
