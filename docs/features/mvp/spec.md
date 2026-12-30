@@ -218,7 +218,7 @@ The app signs only the key that passed the check. Every step is in agent onboard
 
 ### 8.4 Names
 
-Display names and avatars are presentation only, never identity or authorization. Identity is the Matrix user ID plus cross-signing verification. People recognize an account by its short code (§8.5). The iOS specification's shared-profile direction (iOS spec §7.1) applies.
+Display names and avatars are presentation only, never identity or authorization. Identity is the Matrix user ID plus cross-signing verification. People recognize an account by its short code (§8.5). The [proof of personhood draft](../proof-of-personhood/spec.md) proposes a label identifying an AI account and its owner. The iOS specification's shared-profile direction (iOS spec §7.1) applies.
 
 After sync, the client core exposes joined and invited rooms, room-scoped member names and exact IDs, and the SDK encryption state. A joined recipient can send first once the core confirms encryption. The core refuses outbound chat to a plaintext room or a room whose encryption it cannot establish. Persist a local create operation ID across retries and reconcile uncertain outcomes against the synced room IDs. Independent creations retain their individual histories. [Native room contract](../../../packages/native.md#room-state-and-uncertain-operations)
 
@@ -396,6 +396,7 @@ O5–O9 retain their original numbers from did-root-auth. D6 closes O2 and D4 cl
 | O19 | Retain the admin-API personal-session design as a break-glass option? | Decision deferred. Preserve the full design in §13.2. Enabling or implementing it requires a separate decision and fresh qualification. |
 | O20 | Which implementation should deliver agent push? | Evaluate an isolated Sygnal instance with a custom handler first. Compare a dedicated gateway under P5-00. Keep the mobile pin unchanged and defer selection until the feasibility and licence checks are recorded. |
 | O21 | Which additional agent interfaces are needed? | Start with the CLI and Standard Webhooks. Require a real host demonstration before adding local MCP tools or another wake transport. D9 applies to every option. |
+| O22 | How should a running homeserver upgrade with minimal downtime? | Future work, before launch. The current [upgrade](../../../deploy/README.md#upgrade-a-running-homeserver) restarts every service, so chat stops for up to a minute. Restart only the services a release changes. Run two copies of did-login and MAS behind the proxy so sign-in stays up during an upgrade. Synapse runs one main process per database and its workers are upgraded together, so keep its restarts short and announce them. Set a downtime target for production. |
 | O23 | Closed 2026-12-27. Should the Key Chat CLI keep a `verify` command for emoji comparison? | No. The command is removed. The owner compares the short code (§8.3). An agent can chat with other contacts, but it does not mark them as verified. |
 
 ## 13. Matrix sign-in
